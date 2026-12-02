@@ -55,6 +55,13 @@ inline float hash2(int x, int z, int s) {
     return (float)h / 4294967296.0f;
 }
 
+// Детерминированный сид чанка от его координат (мир бесконечный, чанки независимы)
+inline u32 chunkSeed(int cx, int cz, u32 salt) {
+    u32 h = imul32((u32)cx, 374761393u) ^ imul32((u32)cz, 668265263u) ^ imul32(salt + 1, 1442695041u);
+    h = imul32(h ^ (h >> 13), 1274126177u);
+    return h ^ (h >> 16);
+}
+
 inline float valueNoise(float x, float z, int s) {
     int xi = (int)std::floor(x), zi = (int)std::floor(z);
     float fx = x - (float)xi, fz = z - (float)zi;
@@ -74,11 +81,10 @@ inline float valueNoise(float x, float z, int s) {
 namespace bc {
 
 constexpr int CHUNK = 16;
-constexpr int WORLD_CHUNKS_X = 5;
-constexpr int WORLD_CHUNKS_Z = 5;
 constexpr int WORLD_H = 32;
-constexpr int WORLD_W = CHUNK * WORLD_CHUNKS_X; // 80
-constexpr int WORLD_D = CHUNK * WORLD_CHUNKS_Z; // 80
+// Мир бесконечный: чанки 16x32x16 генерируются вокруг игрока.
+constexpr int RENDER_RADIUS = 3; // радиус мешей вокруг игрока (7x7 чанков)
+constexpr int GEN_RADIUS = 4;    // радиус сгенерированных данных (9x9 чанков)
 constexpr u32 SEED = 1337;
 constexpr float REACH = 5.0f;
 constexpr int SHEEP_COUNT = 10;
@@ -86,11 +92,12 @@ constexpr int SHEEP_MIN = 6;
 constexpr int CAVE_SYSTEMS = 4;
 constexpr float COAL_CHANCE = 0.02f;
 constexpr float IRON_CHANCE = 0.016f;
-constexpr int GEN_VERSION = 3;
+constexpr int GEN_VERSION = 4;
 
 enum BlockId : uint8_t {
     B_AIR = 0, B_GRASS, B_DIRT, B_STONE, B_BEDROCK, B_WOOD, B_GLASS, B_LEAVES,
     B_COAL, B_IRON, B_WOOL, B_PLANKS, B_BRICKS, B_TORCH, B_LANTERN,
+    B_BOOKSHELF, B_IRON_BLOCK,
     B_COUNT
 };
 
@@ -98,7 +105,7 @@ enum BlockId : uint8_t {
 enum TileId : int {
     T_GRASS_TOP = 0, T_GRASS_SIDE, T_DIRT, T_STONE, T_BEDROCK, T_WOOD_SIDE, T_WOOD_TOP,
     T_GLASS, T_LEAVES, T_COAL_ORE, T_IRON_ORE, T_WOOL, T_PLANKS, T_STONE_BRICKS,
-    T_TORCH, T_LANTERN, TILE_COUNT
+    T_TORCH, T_LANTERN, T_BOOKSHELF, T_IRON_BLOCK, TILE_COUNT
 };
 
 constexpr int TILE_SIZE = 16;
@@ -130,6 +137,8 @@ constexpr BlockDef BLOCKS[B_COUNT] = {
     /* B_BRICKS  */ {"Каменные кирпичи", "Stone bricks", T_STONE_BRICKS, T_STONE_BRICKS, T_STONE_BRICKS, false, true, false, false, 0},
     /* B_TORCH   */ {"Факел", "Torch", T_TORCH, T_TORCH, T_TORCH, true, true, true, true, 14},
     /* B_LANTERN */ {"Фонарь", "Lantern", T_LANTERN, T_LANTERN, T_LANTERN, false, true, false, false, 15},
+    /* B_BOOKSHELF */ {"Книжный шкаф", "Bookshelf", T_PLANKS, T_PLANKS, T_BOOKSHELF, false, true, false, false, 0},
+    /* B_IRON_BLOCK */ {"Железный блок", "Iron block", T_IRON_BLOCK, T_IRON_BLOCK, T_IRON_BLOCK, false, true, false, false, 0},
 };
 
 struct BlockTables {
@@ -159,8 +168,9 @@ constexpr int CRAFT_CELLS = 4;
 
 // Полная палитра креатива и её хотбар по умолчанию
 constexpr BlockId CREATIVE_BLOCKS[] = {B_GRASS, B_DIRT, B_STONE, B_WOOD, B_GLASS, B_LEAVES,
-                                       B_COAL, B_IRON, B_WOOL, B_PLANKS, B_BRICKS, B_TORCH, B_LANTERN};
-constexpr int CREATIVE_COUNT = 13;
+                                       B_COAL, B_IRON, B_WOOL, B_PLANKS, B_BRICKS, B_TORCH, B_LANTERN,
+                                       B_BOOKSHELF, B_IRON_BLOCK};
+constexpr int CREATIVE_COUNT = 15;
 constexpr BlockId CREATIVE_DEFAULT_HOT[HOTBAR_SIZE] = {B_GRASS, B_DIRT, B_STONE, B_WOOD,
                                                        B_PLANKS, B_GLASS, B_TORCH, B_LANTERN, B_WOOL};
 
@@ -369,6 +379,38 @@ inline AtlasPixels paintAtlas() {
                     a.set(ox + x, y, clamp255(c[0] + k), clamp255(c[1] + k), clamp255(c[2] + k));
                 }
             break;
+        case T_BOOKSHELF:
+            for (int y = 0; y < TILE_SIZE; y++)
+                for (int x = 0; x < TILE_SIZE; x++) {
+                    bool plankRow = y < 2 || y > 13 || y == 7 || y == 8;
+                    float k = (rand.next() - 0.5f) * 14;
+                    if (plankRow) a.set(ox + x, y, clamp255(178 + k), clamp255(140 + k), clamp255(84 + k));
+                    else {
+                        int shelf = y < 7 ? 0 : 1;
+                        int book = (x + shelf * 3) / 2;
+                        int sel = book % 5;
+                        int c[3] = {168, 64, 60};
+                        if (sel == 1) { c[0] = 74; c[1] = 110; c[2] = 170; }
+                        else if (sel == 2) { c[0] = 190; c[1] = 150; c[2] = 58; }
+                        else if (sel == 3) { c[0] = 88; c[1] = 140; c[2] = 76; }
+                        else if (sel == 4) { c[0] = 140; c[1] = 84; c[2] = 150; }
+                        if ((x + shelf) % 2 == 0) { c[0] = c[0] * 3 / 4; c[1] = c[1] * 3 / 4; c[2] = c[2] * 3 / 4; }
+                        a.set(ox + x, y, clamp255(c[0] + k), clamp255(c[1] + k), clamp255(c[2] + k));
+                    }
+                }
+            break;
+        case T_IRON_BLOCK:
+            for (int y = 0; y < TILE_SIZE; y++)
+                for (int x = 0; x < TILE_SIZE; x++) {
+                    bool edge = x == 0 || y == 0 || x == 15 || y == 15;
+                    bool rivet = (x == 2 || x == 13) && (y == 2 || y == 13);
+                    float k = (rand.next() - 0.5f) * 12;
+                    int c[3] = {218, 222, 228};
+                    if (edge) { c[0] = 168; c[1] = 172; c[2] = 180; }
+                    if (rivet) { c[0] = 148; c[1] = 152; c[2] = 160; }
+                    a.set(ox + x, y, clamp255(c[0] + k), clamp255(c[1] + k), clamp255(c[2] + k));
+                }
+            break;
         }
     }
     return a;
@@ -381,51 +423,104 @@ inline AtlasPixels paintAtlas() {
 #include <set>
 #include <cstdint>
 #include <cmath>
+#include <unordered_map>
 
 namespace bc {
 
+constexpr int CHUNK_CELLS = CHUNK * CHUNK * WORLD_H;
+
+struct Chunk {
+    int cx = 0, cz = 0;
+    uint8_t data[CHUNK_CELLS];   // id блоков
+    uint8_t sky[CHUNK_CELLS];    // свет неба 0..15
+    uint8_t blk[CHUNK_CELLS];    // свет от факелов и фонарей 0..15
+};
+
+inline uint64_t chunkKey(int cx, int cz) {
+    return ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz;
+}
+inline int keyCx(uint64_t k) { return (int)(uint32_t)(k >> 32); }
+inline int keyCz(uint64_t k) { return (int)(uint32_t)k; }
+
 class World {
 public:
-    std::vector<uint8_t> data;      // id блоков
-    std::vector<uint8_t> sky;       // свет неба 0..15
-    std::vector<uint8_t> blk;       // свет от факелов и фонарей 0..15
-    std::vector<uint8_t> baseline;  // исходный мир — для сохранений (хранятся только отличия)
+    World(); // генерирует стартовую область вокруг начала координат
 
-    World();
+    static inline int cidx(int lx, int y, int lz) { return lx + (lz << 4) + (y << 8); }
+    // Мир бесконечный по X/Z: в границах всегда только высота
+    inline bool inBounds(int, int y, int) const { return y >= 0 && y < WORLD_H; }
 
-    inline int idx(int x, int y, int z) const { return x + WORLD_W * (z + WORLD_D * y); }
-    inline bool inBounds(int x, int y, int z) const {
-        return x >= 0 && x < WORLD_W && y >= 0 && y < WORLD_H && z >= 0 && z < WORLD_D;
+    Chunk* chunkAt(int cx, int cz) {
+        auto it = chunks.find(chunkKey(cx, cz));
+        return it == chunks.end() ? nullptr : &it->second;
     }
-    inline uint8_t get(int x, int y, int z) const { return inBounds(x, y, z) ? data[idx(x, y, z)] : 0; }
-    inline void set(int x, int y, int z, uint8_t id) { if (inBounds(x, y, z)) data[idx(x, y, z)] = id; }
-    // Для столкновений: границы мира по X/Z и дно — непроходимые стены
+    const Chunk* chunkAt(int cx, int cz) const {
+        auto it = chunks.find(chunkKey(cx, cz));
+        return it == chunks.end() ? nullptr : &it->second;
+    }
+    bool hasChunk(int cx, int cz) const { return chunkAt(cx, cz) != nullptr; }
+    size_t chunkCount() const { return chunks.size(); }
+
+    // Несгенерированный чанк читается как воздух (для лучей/меша),
+    // но коллизии в нём — сплошная стена, чтобы никто не провалился в пустоту
+    inline uint8_t get(int x, int y, int z) const {
+        if (y < 0 || y >= WORLD_H) return 0;
+        const Chunk* c = chunkAt(x >> 4, z >> 4);
+        return c ? c->data[cidx(x & 15, y, z & 15)] : 0;
+    }
+    inline void set(int x, int y, int z, uint8_t id) {
+        if (y < 0 || y >= WORLD_H) return;
+        Chunk* c = chunkAt(x >> 4, z >> 4);
+        if (c) c->data[cidx(x & 15, y, z & 15)] = id;
+    }
     inline bool isSolid(int x, int y, int z) const {
         if (y >= WORLD_H) return false;
-        if (y < 0 || x < 0 || x >= WORLD_W || z < 0 || z >= WORLD_D) return true;
-        return isSolidId(data[idx(x, y, z)]);
+        if (y < 0) return true;
+        const Chunk* c = chunkAt(x >> 4, z >> 4);
+        if (!c) return true;
+        return isSolidId(c->data[cidx(x & 15, y, z & 15)]);
     }
     // AABB-тест на пересечение с твёрдыми блоками (общий для игрока и мобов)
     bool boxCollides(float px, float py, float pz, float hw, float h) const;
 
-    int heightAtI(int x, int z) const;
-    void generate();
-    void relightAll();
-    // После изменения блока в колонке (x,z): окно ±15 по X/Z на всю высоту.
-    // Возвращает множество индексов чанков, у которых могла измениться яркость граней.
-    std::set<int> updateLight(int x, int z);
-    // Уровень света клетки: выше мира — полное небо, вне мира по бокам — тьма
+    static int heightAtI(int x, int z);
+
+    // ---------- стриминг чанков ----------
+    // Сгенерировать чанк (данные + свет), если его ещё нет
+    void ensureChunk(int cx, int cz);
+    // Синхронно сгенерировать все чанки в квадрате GEN_RADIUS вокруг (pcx,pcz)
+    void prepareArea(int pcx, int pcz);
+    // Сгенерировать до maxN ближайших недостающих чанков; в dirty — какие пересветить/перестроить
+    void generateAround(int pcx, int pcz, int maxN, std::set<uint64_t>* dirty);
+    // Перезажечь окно 3x3 чанков вокруг (cx,cz) — свет бьёт не дальше 15 блоков
+    void relightAround(int cx, int cz);
+    // После изменения блока в колонке (x,z): окно ±16 по X/Z на всю высоту.
+    // Возвращает множество ключей чанков, у которых могла измениться яркость граней.
+    std::set<uint64_t> updateLight(int x, int z);
+
     int lightAt(int x, int y, int z) const;
     float brightness(float x, float y, float z) const;
     int surfaceY(int x, int z) const;
 
+    template <class F>
+    void forEachChunk(F f) const {
+        for (const auto& kv : chunks) f(kv.second.cx, kv.second.cz, kv.second);
+    }
+
+    // Эталонная генерация чанка без правок игрока (для сохранений)
+    static void baselineChunk(int cx, int cz, std::vector<uint8_t>& out);
+
 private:
-    void generateCaves(const std::vector<int16_t>& heights);
-    void carve(float cx, float cy, float cz, float radius, bool entrance, const std::vector<int16_t>& heights);
-    bool caveWall(int x, int y, int z, const std::vector<int16_t>& heights) const;
-    void generateCaveOres(const std::vector<int16_t>& heights);
-    void generateOres();
-    void relight(int x0, int x1, int z0, int z1, std::set<int>* changed);
+    std::unordered_map<uint64_t, Chunk> chunks;
+
+    static void generateChunkData(int cx, int cz, Chunk& c);
+    static void generateCaves(int bx, int bz, Chunk& c, RNG& rand);
+    static void carve(float cx, float cy, float cz, float radius, bool entrance, int bx, int bz, Chunk& c);
+    static bool caveWall(int x, int y, int z, int bx, int bz, const Chunk& c);
+    static void generateCaveOres(int bx, int bz, Chunk& c, RNG& rand);
+    static void generateOres(int bx, int bz, Chunk& c, RNG& rand);
+    // Перезажечь прямоугольник колонок [x0..x1]x[z0..z1] (чанки в окне могут отсутствовать)
+    void relightWindow(int x0, int x1, int z0, int z1);
 };
 
 } // namespace bc
@@ -669,12 +764,15 @@ struct Recipe {
 };
 
 inline const Recipe RECIPES[] = {
-    {{B_WOOD, 0, 0, 0}, 1, B_PLANKS, 4},
-    {{B_COAL, B_PLANKS, 0, 0}, 2, B_TORCH, 4},
-    {{B_STONE, B_STONE, B_STONE, B_STONE}, 4, B_BRICKS, 4},
-    {{B_TORCH, B_GLASS, B_IRON, 0}, 3, B_LANTERN, 1},
+    {{B_WOOD, 0, 0, 0}, 1, B_PLANKS, 4},                                   // брёвна -> доски
+    {{B_COAL, B_PLANKS, 0, 0}, 2, B_TORCH, 4},                             // факелы
+    {{B_STONE, B_STONE, B_STONE, B_STONE}, 4, B_BRICKS, 4},                // каменные кирпичи
+    {{B_TORCH, B_GLASS, B_IRON, 0}, 3, B_LANTERN, 1},                      // фонарь
+    {{B_STONE, B_COAL, 0, 0}, 2, B_GLASS, 2},                              // обжиг стекла
+    {{B_PLANKS, B_PLANKS, B_PLANKS, B_PLANKS}, 4, B_BOOKSHELF, 1},         // книжный шкаф
+    {{B_IRON, B_IRON, B_IRON, 0}, 3, B_IRON_BLOCK, 1},                     // переплавка железа
 };
-inline const int RECIPE_COUNT = 4;
+inline const int RECIPE_COUNT = 7;
 
 // Рецепт, которому в точности соответствует содержимое ячеек (лишнего быть не должно)
 inline const Recipe* matchRecipe(const std::vector<Stack>& cells) {
@@ -768,6 +866,12 @@ struct SheepRec {
     int hp;
 };
 
+// Правки игрока в одном чанке: пары (локальный индекс, id)
+struct ChunkModRec {
+    int cx = 0, cz = 0;
+    std::vector<uint32_t> pairs;
+};
+
 struct SaveData {
     bool ok = false;
     float px, py, pz, yaw, pitch;
@@ -777,7 +881,7 @@ struct SaveData {
     std::vector<Stack> inv; // INV_SIZE записей, id = -1 → пусто
     std::vector<DropRec> drops;
     std::vector<SheepRec> sheep;
-    std::vector<uint32_t> mods; // пары (индекс, id)
+    std::vector<ChunkModRec> chunks; // правки по чанкам
 };
 
 bool saveGameFile(const std::string& path, const World& world, const Player& player,
@@ -786,8 +890,8 @@ bool saveGameFile(const std::string& path, const World& world, const Player& pla
 
 std::optional<SaveData> loadGameFile(const std::string& path);
 
-// Применяет отличия от сгенерированного мира и пересчитывает свет
-void applyMods(World& world, const std::vector<uint32_t>& mods);
+// Применяет отличия от сгенерированного мира (создавая чанки) и пересчитывает свет
+void applyMods(World& world, const std::vector<ChunkModRec>& chunks);
 
 void removeSaveFile(const std::string& path);
 
@@ -800,12 +904,11 @@ void removeSaveFile(const std::string& path);
 namespace bc {
 
 World::World() {
-    data.assign((size_t)WORLD_W * WORLD_H * WORLD_D, 0);
-    sky.assign(data.size(), 0);
-    blk.assign(data.size(), 0);
-    generate();
-    baseline = data;
-    relightAll();
+    // Стартовая область: достаточно, чтобы игрок появился и стоял на земле.
+    // Остальное догенерирует main через prepareArea/generateAround.
+    for (int cz = -1; cz <= 1; cz++)
+        for (int cx = -1; cx <= 1; cx++)
+            ensureChunk(cx, cz);
 }
 
 bool World::boxCollides(float px, float py, float pz, float hw, float h) const {
@@ -820,170 +923,213 @@ bool World::boxCollides(float px, float py, float pz, float hw, float h) const {
     return false;
 }
 
-int World::heightAtI(int x, int z) const {
+int World::heightAtI(int x, int z) {
     float n = 0.65f * valueNoise(x / 20.0f, z / 20.0f, (int)SEED) +
               0.35f * valueNoise(x / 8.0f, z / 8.0f, (int)SEED + 1);
     return 9 + (int)std::floor(n * 10); // примерно 9..18
 }
 
-void World::generate() {
-    std::vector<int16_t> heights((size_t)WORLD_W * WORLD_D);
-    for (int z = 0; z < WORLD_D; z++)
-        for (int x = 0; x < WORLD_W; x++) {
-            int h = heightAtI(x, z);
-            heights[x + z * WORLD_W] = (int16_t)h;
+void World::ensureChunk(int cx, int cz) {
+    uint64_t k = chunkKey(cx, cz);
+    if (chunks.count(k)) return;
+    Chunk& c = chunks[k];
+    c.cx = cx;
+    c.cz = cz;
+    generateChunkData(cx, cz, c);
+    relightAround(cx, cz);
+}
+
+void World::prepareArea(int pcx, int pcz) {
+    for (int dz = -GEN_RADIUS; dz <= GEN_RADIUS; dz++)
+        for (int dx = -GEN_RADIUS; dx <= GEN_RADIUS; dx++)
+            if (!chunks.count(chunkKey(pcx + dx, pcz + dz))) ensureChunk(pcx + dx, pcz + dz);
+}
+
+void World::generateAround(int pcx, int pcz, int maxN, std::set<uint64_t>* dirty) {
+    for (int r = 0; r <= GEN_RADIUS && maxN > 0; r++) {
+        // собираем недостающие чанки на кольце r, ближайшие — первыми
+        std::vector<std::pair<int, int>> ring;
+        for (int dz = -r; dz <= r; dz++)
+            for (int dx = -r; dx <= r; dx++) {
+                if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                if (!chunks.count(chunkKey(pcx + dx, pcz + dz))) ring.push_back({pcx + dx, pcz + dz});
+            }
+        for (size_t i = 0; i < ring.size() && maxN > 0; i++, maxN--) {
+            ensureChunk(ring[i].first, ring[i].second);
+            if (dirty)
+                for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                        dirty->insert(chunkKey(ring[i].first + dx, ring[i].second + dz));
+        }
+    }
+}
+
+/* Генерация одного чанка целиком детерминирована его координатами и SEED:
+   соседние чанки можно генерировать в любом порядке — результат тот же. */
+void World::generateChunkData(int cx, int cz, Chunk& c) {
+    int bx = cx * CHUNK, bz = cz * CHUNK;
+    RNG rand(chunkSeed(cx, cz, SEED + 700));
+    auto gh = [&](int x, int z) { return heightAtI(x, z); };
+    for (int lz = 0; lz < CHUNK; lz++)
+        for (int lx = 0; lx < CHUNK; lx++) {
+            int h = gh(bx + lx, bz + lz);
             for (int y = 0; y <= h; y++) {
                 uint8_t id;
                 if (y == 0) id = B_BEDROCK;
                 else if (y == h) id = B_GRASS;
                 else if (y >= h - 3) id = B_DIRT;
                 else id = B_STONE;
-                set(x, y, z, id);
+                c.data[cidx(lx, y, lz)] = id;
             }
         }
-    generateCaves(heights);
-    generateCaveOres(heights);
-    generateOres(); // редкие «слепые» жилы глубоко в камне
-    // деревья
-    for (int z = 3; z < WORLD_D - 3; z++)
-        for (int x = 3; x < WORLD_W - 3; x++) {
+    generateCaves(bx, bz, c, rand);
+    generateCaveOres(bx, bz, c, rand);
+    generateOres(bx, bz, c, rand); // редкие «слепые» жилы глубоко в камне
+    // деревья: обходим колонки с запасом ±2, чтобы кроны через границу чанка совпадали
+    for (int z = bz - 2; z < bz + CHUNK + 2; z++)
+        for (int x = bx - 2; x < bx + CHUNK + 2; x++) {
             if (hash2(x, z, (int)SEED + 7) >= 0.012f) continue;
-            int ground = heights[x + z * WORLD_W];
-            if (get(x, ground, z) != B_GRASS) continue; // не сажаем над входами в пещеры
+            int ground = gh(x, z);
+            bool inside = x >= bx && x < bx + CHUNK && z >= bz && z < bz + CHUNK;
+            if (inside && c.data[cidx(x - bx, ground, z - bz)] != B_GRASS) continue; // не сажаем над входами в пещеры
             int trunk = 4 + (int)std::floor(hash2(x, z, (int)SEED + 8) * 2); // 4..5
             int top = ground + trunk;
             if (top + 2 >= WORLD_H) continue;
+            auto put = [&](int wx, int wy, int wz, uint8_t id) {
+                if (wx < bx || wx >= bx + CHUNK || wz < bz || wz >= bz + CHUNK) return;
+                int i = cidx(wx - bx, wy, wz - bz);
+                if (c.data[i] == B_AIR) c.data[i] = id;
+            };
             for (int dy = top - 2; dy <= top + 1; dy++) {
                 int r = dy <= top ? 2 : 1;
                 for (int dz = -r; dz <= r; dz++)
                     for (int dx = -r; dx <= r; dx++) {
                         if (r == 2 && std::abs(dx) == 2 && std::abs(dz) == 2 &&
                             hash2(x + dx, z + dz + dy * 31, (int)SEED + 9) < 0.55f) continue;
-                        if (get(x + dx, dy, z + dz) == B_AIR) set(x + dx, dy, z + dz, B_LEAVES);
+                        put(x + dx, dy, z + dz, B_LEAVES);
                     }
             }
-            for (int y = ground + 1; y <= top; y++) set(x, y, z, B_WOOD);
+            if (inside)
+                for (int y = ground + 1; y <= top; y++) c.data[cidx(x - bx, y, z - bz)] = B_WOOD;
         }
 }
 
-/* Пещеры: «черви» из шаров, спускающиеся под землю, + проход к поверхности */
-void World::generateCaves(const std::vector<int16_t>& heights) {
-    RNG rand(SEED + 700);
-    auto gh = [&](float x, float z) {
-        int xi = std::max(0, std::min(WORLD_W - 1, (int)std::floor(x)));
-        int zi = std::max(0, std::min(WORLD_D - 1, (int)std::floor(z)));
-        return heights[xi + zi * WORLD_W];
-    };
+/* Пещеры: «черви» из шаров, спускающиеся под землю, + проход к поверхности.
+   На чанк — не больше одной системы (примерно та же плотность, что в веб-версии). */
+void World::generateCaves(int bx, int bz, Chunk& c, RNG& rand) {
+    auto gh = [&](float x, float z) { return heightAtI((int)std::floor(x), (int)std::floor(z)); };
     auto prot = [&](float x, float z) {
-        return std::fabs(x - WORLD_W / 2.0f) <= 6 && std::fabs(z - WORLD_D / 2.0f) <= 6; // стартовая поляна цела
+        return std::fabs(x) <= 6 && std::fabs(z) <= 6; // стартовая поляна цела
     };
-    for (int sys = 0; sys < CAVE_SYSTEMS; sys++) {
-        int sx = 0, sz = 0;
-        bool found = false;
-        for (int a = 0; a < 100; a++) {
-            sx = 10 + rand.floorMul(WORLD_W - 20);
-            sz = 10 + rand.floorMul(WORLD_D - 20);
-            if (!prot((float)sx, (float)sz) && gh((float)sx, (float)sz) >= 10) { found = true; break; }
-        }
-        if (!found) continue;
-        float x = sx + 0.5f, z = sz + 0.5f, y = (float)gh((float)sx, (float)sz) - 3.5f;
-        float startY = y;
-        float heading = rand.next() * (float)M_PI * 2.0f;
-        float entranceHeading = heading + (float)M_PI;
-        for (int step = 0; step < 110; step++) {
-            carve(x, y, z, 1.7f + rand.next() * 0.6f, false, heights);
-            if (step % 24 == 12) carve(x, y, z, 3.0f, false, heights); // каверна
-            heading += (rand.next() - 0.5f) * 0.45f;
-            x = std::max(4.0f, std::min((float)WORLD_W - 5, x + std::cos(heading) * 0.85f));
-            z = std::max(4.0f, std::min((float)WORLD_D - 5, z + std::sin(heading) * 0.85f));
-            y += (rand.next() - 0.5f) * 0.4f - (step < 65 ? 0.18f : 0.0f);
-            y = std::max(3.0f, std::min((float)gh(x, z) - 3.0f, y));
-        }
-        // плавно поднимающийся проход выводит систему на поверхность
-        float ex = std::max(3.0f, std::min((float)WORLD_W - 4, sx + 0.5f + std::cos(entranceHeading) * 10.0f));
-        float ez = std::max(3.0f, std::min((float)WORLD_D - 4, sz + 0.5f + std::sin(entranceHeading) * 10.0f));
-        float ey = (float)gh(ex, ez) + 2.0f;
-        for (int step = 0; step <= 24; step++) {
-            float t = (float)step / 24.0f;
-            carve(sx + 0.5f + (ex - sx - 0.5f) * t, startY + (ey - startY) * t, sz + 0.5f + (ez - sz - 0.5f) * t, 1.8f, true, heights);
-        }
+    if (rand.next() >= 0.16f) return;
+    int sx = 0, sz = 0;
+    bool found = false;
+    for (int a = 0; a < 100; a++) {
+        sx = bx + 3 + rand.floorMul(CHUNK - 6);
+        sz = bz + 3 + rand.floorMul(CHUNK - 6);
+        if (!prot((float)sx, (float)sz) && gh((float)sx, (float)sz) >= 10) { found = true; break; }
+    }
+    if (!found) return;
+    float x = sx + 0.5f, z = sz + 0.5f, y = (float)gh((float)sx, (float)sz) - 3.5f;
+    float startY = y;
+    float heading = rand.next() * (float)M_PI * 2.0f;
+    float entranceHeading = heading + (float)M_PI;
+    for (int step = 0; step < 110; step++) {
+        carve(x, y, z, 1.7f + rand.next() * 0.6f, false, bx, bz, c);
+        if (step % 24 == 12) carve(x, y, z, 3.0f, false, bx, bz, c); // каверна
+        heading += (rand.next() - 0.5f) * 0.45f;
+        x = std::max(bx + 3.0f, std::min(bx + CHUNK - 3.0f, x + std::cos(heading) * 0.85f));
+        z = std::max(bz + 3.0f, std::min(bz + CHUNK - 3.0f, z + std::sin(heading) * 0.85f));
+        y += (rand.next() - 0.5f) * 0.4f - (step < 65 ? 0.18f : 0.0f);
+        y = std::max(3.0f, std::min((float)gh(x, z) - 3.0f, y));
+    }
+    // плавно поднимающийся проход выводит систему на поверхность
+    float ex = std::max(bx + 2.0f, std::min(bx + CHUNK - 2.0f, sx + 0.5f + std::cos(entranceHeading) * 8.0f));
+    float ez = std::max(bz + 2.0f, std::min(bz + CHUNK - 2.0f, sz + 0.5f + std::sin(entranceHeading) * 8.0f));
+    float ey = (float)gh(ex, ez) + 2.0f;
+    for (int step = 0; step <= 24; step++) {
+        float t = (float)step / 24.0f;
+        carve(sx + 0.5f + (ex - sx - 0.5f) * t, startY + (ey - startY) * t, sz + 0.5f + (ez - sz - 0.5f) * t, 1.8f, true, bx, bz, c);
     }
 }
 
-void World::carve(float cx, float cy, float cz, float radius, bool entrance, const std::vector<int16_t>& heights) {
-    auto gh = [&](int x, int z) { return heights[x + z * WORLD_W]; };
-    auto prot = [&](int x, int z) { return std::abs(x - WORLD_W / 2) <= 6 && std::abs(z - WORLD_D / 2) <= 6; };
+void World::carve(float cx, float cy, float cz, float radius, bool entrance, int bx, int bz, Chunk& c) {
+    auto prot = [&](int x, int z) { return std::abs(x) <= 6 && std::abs(z) <= 6; };
     for (int x = (int)std::floor(cx - radius); x <= (int)std::ceil(cx + radius); x++)
         for (int z = (int)std::floor(cz - radius); z <= (int)std::ceil(cz + radius); z++) {
-            if (x < 2 || z < 2 || x >= WORLD_W - 2 || z >= WORLD_D - 2 || prot(x, z)) continue;
+            if (x < bx + 1 || z < bz + 1 || x >= bx + CHUNK - 1 || z >= bz + CHUNK - 1 || prot(x, z)) continue;
             for (int y = std::max(1, (int)std::floor(cy - 2)); y <= std::min(WORLD_H - 1, (int)std::ceil(cy + 2)); y++) {
                 float dx = (x + 0.5f - cx) / radius, dy = (y + 0.5f - cy) / 2.0f, dz = (z + 0.5f - cz) / radius;
                 if (dx * dx + dy * dy + dz * dz > 1.0f) continue;
-                if (!entrance && y > gh(x, z) - 2) continue; // не вскрываем поверхность вне входов
-                uint8_t b = get(x, y, z);
-                if (b == B_STONE || b == B_DIRT || (entrance && b == B_GRASS)) set(x, y, z, B_AIR);
+                if (!entrance && y > heightAtI(x, z) - 2) continue; // не вскрываем поверхность вне входов
+                uint8_t b = c.data[cidx(x - bx, y, z - bz)];
+                if (b == B_STONE || b == B_DIRT || (entrance && b == B_GRASS)) c.data[cidx(x - bx, y, z - bz)] = B_AIR;
             }
         }
 }
 
-bool World::caveWall(int x, int y, int z, const std::vector<int16_t>& heights) const {
+bool World::caveWall(int x, int y, int z, int bx, int bz, const Chunk& c) {
     static const int S[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     for (auto& d : S) {
         int nx = x + d[0], ny = y + d[1], nz = z + d[2];
-        if (inBounds(nx, ny, nz) && ny >= 1 && ny <= heights[nx + nz * WORLD_W] && get(nx, ny, nz) == B_AIR)
+        if (ny >= 1 && ny <= heightAtI(nx, nz) && c.data[cidx(nx - bx, ny, nz - bz)] == B_AIR)
             return true;
     }
     return false;
 }
 
 /* Руда у стен пещер: исследуя пещеру, игрок сразу её видит */
-void World::generateCaveOres(const std::vector<int16_t>& heights) {
-    RNG rand(SEED + 800);
+void World::generateCaveOres(int bx, int bz, Chunk& c, RNG& rand) {
     auto vein = [&](int x, int y, int z, uint8_t ore, int minDepth, int size) {
         std::vector<std::array<int, 3>> frontier = {{x, y, z}};
         int placed = 0;
         while (!frontier.empty() && placed < size) {
             int pick = rand.floorMul((int)frontier.size());
-            auto [cx, cy, cz] = frontier[pick];
+            auto [vx, vy, vz] = frontier[pick];
             frontier.erase(frontier.begin() + pick);
-            if (!inBounds(cx, cy, cz) || cy < 1 || get(cx, cy, cz) != B_STONE ||
-                heights[cx + cz * WORLD_W] - cy < minDepth) continue;
-            set(cx, cy, cz, ore);
+            if (vx < bx || vx >= bx + CHUNK || vz < bz || vz >= bz + CHUNK) continue;
+            if (vy < 1 || c.data[cidx(vx - bx, vy, vz - bz)] != B_STONE ||
+                heightAtI(vx, vz) - vy < minDepth) continue;
+            c.data[cidx(vx - bx, vy, vz - bz)] = ore;
             placed++;
-            frontier.push_back({cx + 1, cy, cz});
-            frontier.push_back({cx - 1, cy, cz});
-            frontier.push_back({cx, cy + 1, cz});
-            frontier.push_back({cx, cy - 1, cz});
-            frontier.push_back({cx, cy, cz + 1});
-            frontier.push_back({cx, cy, cz - 1});
+            frontier.push_back({vx + 1, vy, vz});
+            frontier.push_back({vx - 1, vy, vz});
+            frontier.push_back({vx, vy + 1, vz});
+            frontier.push_back({vx, vy - 1, vz});
+            frontier.push_back({vx, vy, vz + 1});
+            frontier.push_back({vx, vy, vz - 1});
         }
     };
-    for (int z = 1; z < WORLD_D - 1; z++)
-        for (int x = 1; x < WORLD_W - 1; x++)
-            for (int y = 1; y < heights[x + z * WORLD_W]; y++) {
-                if (get(x, y, z) != B_STONE || !caveWall(x, y, z, heights)) continue;
+    for (int lz = 1; lz < CHUNK - 1; lz++)
+        for (int lx = 1; lx < CHUNK - 1; lx++)
+            for (int y = 1; y < heightAtI(bx + lx, bz + lz); y++) {
+                if (c.data[cidx(lx, y, lz)] != B_STONE || !caveWall(bx + lx, y, bz + lz, bx, bz, c)) continue;
                 float roll = rand.next();
-                if (roll < COAL_CHANCE) vein(x, y, z, B_COAL, 2, 3 + rand.floorMul(4));
-                else if (roll < COAL_CHANCE + IRON_CHANCE) vein(x, y, z, B_IRON, 4, 3 + rand.floorMul(4));
+                if (roll < COAL_CHANCE) vein(bx + lx, y, bz + lz, B_COAL, 2, 3 + rand.floorMul(4));
+                else if (roll < COAL_CHANCE + IRON_CHANCE) vein(bx + lx, y, bz + lz, B_IRON, 4, 3 + rand.floorMul(4));
             }
 }
 
-/* Жилы руды: случайное блуждание внутри камня, детерминированно от SEED */
-void World::generateOres() {
-    struct VeinDef { uint8_t id; int count, minY, maxY, min, max; };
-    RNG rand(SEED + 500);
+/* Жилы руды: случайное блуждание внутри камня, детерминированно от координат чанка */
+void World::generateOres(int bx, int bz, Chunk& c, RNG& rand) {
+    struct VeinDef { uint8_t id; int count; int minY, maxY, min, max; };
     const VeinDef veins[] = {
-        {B_COAL, 50, 2, 17, 4, 9},
-        {B_IRON, 20, 2, 11, 3, 6},
+        {B_COAL, 2, 2, 17, 4, 9},
+        {B_IRON, 1, 2, 11, 3, 6}, // железная жила не в каждом чанке (см. ниже)
     };
-    for (const VeinDef& v : veins) {
-        for (int n = 0; n < v.count; n++) {
-            int x = rand.floorMul(WORLD_W);
-            int y = v.minY + rand.floorMul(v.maxY - v.minY + 1);
-            int z = rand.floorMul(WORLD_D);
-            int size = v.min + rand.floorMul(v.max - v.min + 1);
-            for (int k = 0; k < size; k++) {
-                if (get(x, y, z) == B_STONE) set(x, y, z, v.id);
+    for (int v = 0; v < 2; v++) {
+        const VeinDef& vd = veins[v];
+        int n = vd.count;
+        if (v == 1 && rand.next() >= 0.8f) n = 0;
+        for (int k = 0; k < n; k++) {
+            int x = bx + rand.floorMul(CHUNK);
+            int y = vd.minY + rand.floorMul(vd.maxY - vd.minY + 1);
+            int z = bz + rand.floorMul(CHUNK);
+            int size = vd.min + rand.floorMul(vd.max - vd.min + 1);
+            for (int s = 0; s < size; s++) {
+                if (x >= bx && x < bx + CHUNK && z >= bz && z < bz + CHUNK && y >= 0 && y < WORLD_H &&
+                    c.data[cidx(x - bx, y, z - bz)] == B_STONE)
+                    c.data[cidx(x - bx, y, z - bz)] = vd.id;
                 int axis = rand.floorMul(3);
                 int dir = rand.next() < 0.5f ? -1 : 1;
                 if (axis == 0) x += dir;
@@ -994,103 +1140,153 @@ void World::generateOres() {
     }
 }
 
-void World::relightAll() { relight(0, WORLD_W - 1, 0, WORLD_D - 1, nullptr); }
+void World::baselineChunk(int cx, int cz, std::vector<uint8_t>& out) {
+    out.resize(CHUNK_CELLS);
+    // отдельный экземпляр: generateChunkData не зависит от состояния мира
+    Chunk tmp;
+    tmp.cx = cx;
+    tmp.cz = cz;
+    generateChunkData(cx, cz, tmp);
+    std::memcpy(out.data(), tmp.data, CHUNK_CELLS);
+}
 
-std::set<int> World::updateLight(int x, int z) {
-    const int R = 15;
-    std::set<int> changed;
-    relight(std::max(0, x - R), std::min(WORLD_W - 1, x + R),
-            std::max(0, z - R), std::min(WORLD_D - 1, z + R), &changed);
+/* ---------- свет ---------- */
+
+void World::relightAround(int cx, int cz) {
+    relightWindow(cx * CHUNK - CHUNK, cx * CHUNK + CHUNK - 1,
+                  cz * CHUNK - CHUNK, cz * CHUNK + CHUNK - 1);
+}
+
+std::set<uint64_t> World::updateLight(int x, int z) {
+    const int R = 16; // радиус света 15 + запас 1
+    int x0 = x - R, x1 = x + R, z0 = z - R, z1 = z + R;
+    // копии света всех чанков окна (не больше 3x3)
+    std::unordered_map<uint64_t, std::vector<uint8_t>> oldSky, oldBlk;
+    for (int cz = z0 >> 4; cz <= z1 >> 4; cz++)
+        for (int cx = x0 >> 4; cx <= x1 >> 4; cx++) {
+            const Chunk* c = chunkAt(cx, cz);
+            if (!c) continue;
+            oldSky[chunkKey(cx, cz)].assign(c->sky, c->sky + CHUNK_CELLS);
+            oldBlk[chunkKey(cx, cz)].assign(c->blk, c->blk + CHUNK_CELLS);
+        }
+    relightWindow(x0, x1, z0, z1);
+    std::set<uint64_t> changed;
+    for (auto& kv : oldSky) {
+        const Chunk* c = chunkAt(keyCx(kv.first), keyCz(kv.first));
+        if (!c) continue;
+        const std::vector<uint8_t>& os = kv.second;
+        const std::vector<uint8_t>& ob = oldBlk[kv.first];
+        for (int y = 0; y < WORLD_H; y++)
+            for (int lz = 0; lz < CHUNK; lz++)
+                for (int lx = 0; lx < CHUNK; lx++) {
+                    int i = cidx(lx, y, lz);
+                    if (c->sky[i] == os[i] && c->blk[i] == ob[i]) continue;
+                    changed.insert(kv.first);
+                    if (lx == 0) changed.insert(chunkKey(keyCx(kv.first) - 1, keyCz(kv.first)));
+                    if (lx == 15) changed.insert(chunkKey(keyCx(kv.first) + 1, keyCz(kv.first)));
+                    if (lz == 0) changed.insert(chunkKey(keyCx(kv.first), keyCz(kv.first) - 1));
+                    if (lz == 15) changed.insert(chunkKey(keyCx(kv.first), keyCz(kv.first) + 1));
+                    y = WORLD_H;
+                    break;
+                }
+    }
     return changed;
 }
 
-void World::relight(int x0, int x1, int z0, int z1, std::set<int>* changed) {
-    const int W = WORLD_W, D = WORLD_D, H = WORLD_H;
-    std::vector<uint8_t> oldSky, oldBlk;
-    if (changed) { oldSky = sky; oldBlk = blk; }
-    std::vector<int> qS, qB;
+void World::relightWindow(int x0, int x1, int z0, int z1) {
+    const int H = WORLD_H;
+    std::vector<int> qS, qB; // тройки x,y,z
     // 1) сброс окна: небо — по открытым колонкам, блоки — только источники
     for (int z = z0; z <= z1; z++)
         for (int x = x0; x <= x1; x++) {
+            Chunk* c = chunkAt(x >> 4, z >> 4);
+            if (!c) continue;
+            int lx = x & 15, lz = z & 15;
             bool open = true;
             for (int y = H - 1; y >= 0; y--) {
-                int i = x + W * (z + D * y);
-                uint8_t id = data[i];
+                int i = cidx(lx, y, lz);
+                uint8_t id = c->data[i];
                 if (open && isOpaqueId(id)) open = false;
-                sky[i] = open ? 15 : 0;
+                c->sky[i] = open ? 15 : 0;
                 uint8_t e = emitOf(id);
-                blk[i] = e;
-                if (e) qB.push_back(i);
+                c->blk[i] = e;
+                if (e) { qB.push_back(x); qB.push_back(y); qB.push_back(z); }
             }
         }
     // источники неба: открытые клетки, рядом с которыми есть тёмная проходимая клетка
     for (int z = z0; z <= z1; z++)
-        for (int x = x0; x <= x1; x++)
+        for (int x = x0; x <= x1; x++) {
+            Chunk* c = chunkAt(x >> 4, z >> 4);
+            if (!c) continue;
+            int lx = x & 15, lz = z & 15;
             for (int y = H - 1; y >= 0; y--) {
-                int i = x + W * (z + D * y);
-                if (sky[i] != 15) break;
-                if ((x > x0 && sky[i - 1] < 14 && !isOpaqueId(data[i - 1])) ||
-                    (x < x1 && sky[i + 1] < 14 && !isOpaqueId(data[i + 1])) ||
-                    (z > z0 && sky[i - W] < 14 && !isOpaqueId(data[i - W])) ||
-                    (z < z1 && sky[i + W] < 14 && !isOpaqueId(data[i + W])))
-                    qS.push_back(i);
+                int i = cidx(lx, y, lz);
+                if (c->sky[i] != 15) break;
+                auto dark = [&](int nx, int ny, int nz) {
+                    const Chunk* nc = chunkAt(nx >> 4, nz >> 4);
+                    if (!nc) return false;
+                    int j = cidx(nx & 15, ny, nz & 15);
+                    return nc->sky[j] < 14 && !isOpaqueId(nc->data[j]);
+                };
+                if ((x > x0 && dark(x - 1, y, z)) || (x < x1 && dark(x + 1, y, z)) ||
+                    (z > z0 && dark(x, y, z - 1)) || (z < z1 && dark(x, y, z + 1))) {
+                    qS.push_back(x); qS.push_back(y); qS.push_back(z);
+                }
             }
+        }
     // 2) свет, приходящий в окно снаружи (там значения не менялись)
     auto seed = [&](int x, int z, int ox, int oz) {
+        Chunk* c = chunkAt(x >> 4, z >> 4);
+        const Chunk* o = chunkAt(ox >> 4, oz >> 4);
+        if (!c || !o) return;
+        int lx = x & 15, lz = z & 15, olx = ox & 15, olz = oz & 15;
         for (int y = 0; y < H; y++) {
-            int i = x + W * (z + D * y);
-            if (isOpaqueId(data[i])) continue;
-            int o = ox + W * (oz + D * y);
-            if (sky[o] - 1 > sky[i]) { sky[i] = sky[o] - 1; qS.push_back(i); }
-            if (blk[o] - 1 > blk[i]) { blk[i] = blk[o] - 1; qB.push_back(i); }
+            int i = cidx(lx, y, lz), oi = cidx(olx, y, olz);
+            if (isOpaqueId(c->data[i])) continue;
+            if (o->sky[oi] - 1 > c->sky[i]) { c->sky[i] = o->sky[oi] - 1; qS.push_back(x); qS.push_back(y); qS.push_back(z); }
+            if (o->blk[oi] - 1 > c->blk[i]) { c->blk[i] = o->blk[oi] - 1; qB.push_back(x); qB.push_back(y); qB.push_back(z); }
         }
     };
-    if (z0 > 0) for (int x = x0; x <= x1; x++) seed(x, z0, x, z0 - 1);
-    if (z1 < D - 1) for (int x = x0; x <= x1; x++) seed(x, z1, x, z1 + 1);
-    if (x0 > 0) for (int z = z0; z <= z1; z++) seed(x0, z, x0 - 1, z);
-    if (x1 < W - 1) for (int z = z0; z <= z1; z++) seed(x1, z, x1 + 1, z);
-    // 3) заливка
-    auto flood = [](std::vector<uint8_t>& arr, std::vector<int>& q, const std::vector<uint8_t>& dat,
-                    int wx0, int wx1, int wz0, int wz1) {
-        for (size_t h = 0; h < q.size(); h++) {
-            int i = q[h];
-            int v = arr[i] - 1;
+    seed(x0, z0, x0 - 1, z0); seed(x0, z1, x0 - 1, z1);
+    seed(x1, z0, x1 + 1, z0); seed(x1, z1, x1 + 1, z1);
+    for (int x = x0; x <= x1; x++) { seed(x, z0, x, z0 - 1); seed(x, z1, x, z1 + 1); }
+    for (int z = z0; z <= z1; z++) { seed(x0, z, x0 - 1, z); seed(x1, z, x1 + 1, z); }
+    // 3) заливка в пределах окна
+    auto flood = [&](uint8_t (Chunk::* arr)[CHUNK_CELLS], std::vector<int>& q) {
+        for (size_t h = 0; h < q.size(); h += 3) {
+            int x = q[h], y = q[h + 1], z = q[h + 2];
+            Chunk* c = chunkAt(x >> 4, z >> 4);
+            if (!c) continue;
+            int v = (c->*arr)[cidx(x & 15, y, z & 15)] - 1;
             if (v < 1) continue;
-            int x = i % W, r = (i - x) / W, z = r % D, y = (r - z) / D;
-            int j;
-            if (x > wx0) { j = i - 1; if (arr[j] < v && !isOpaqueId(dat[j])) { arr[j] = (uint8_t)v; q.push_back(j); } }
-            if (x < wx1) { j = i + 1; if (arr[j] < v && !isOpaqueId(dat[j])) { arr[j] = (uint8_t)v; q.push_back(j); } }
-            if (z > wz0) { j = i - W; if (arr[j] < v && !isOpaqueId(dat[j])) { arr[j] = (uint8_t)v; q.push_back(j); } }
-            if (z < wz1) { j = i + W; if (arr[j] < v && !isOpaqueId(dat[j])) { arr[j] = (uint8_t)v; q.push_back(j); } }
-            if (y > 0) { j = i - W * D; if (arr[j] < v && !isOpaqueId(dat[j])) { arr[j] = (uint8_t)v; q.push_back(j); } }
-            if (y < H - 1) { j = i + W * D; if (arr[j] < v && !isOpaqueId(dat[j])) { arr[j] = (uint8_t)v; q.push_back(j); } }
+            static const int DX[6] = {1, -1, 0, 0, 0, 0};
+            static const int DY[6] = {0, 0, 1, -1, 0, 0};
+            static const int DZ[6] = {0, 0, 0, 0, 1, -1};
+            for (int d = 0; d < 6; d++) {
+                int nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+                if (ny < 0 || ny >= H) continue;
+                if (nx < x0 || nx > x1 || nz < z0 || nz > z1) continue;
+                Chunk* nc = chunkAt(nx >> 4, nz >> 4);
+                if (!nc) continue;
+                int j = cidx(nx & 15, ny, nz & 15);
+                if ((nc->*arr)[j] < v && !isOpaqueId(nc->data[j])) {
+                    (nc->*arr)[j] = (uint8_t)v;
+                    q.push_back(nx); q.push_back(ny); q.push_back(nz);
+                }
+            }
         }
     };
-    flood(sky, qS, data, x0, x1, z0, z1);
-    flood(blk, qB, data, x0, x1, z0, z1);
-    // 4) какие чанки поменялись (с соседями по границе)
-    if (changed) {
-        for (int z = z0; z <= z1; z++)
-            for (int x = x0; x <= x1; x++)
-                for (int y = 0; y < H; y++) {
-                    int i = x + W * (z + D * y);
-                    if (sky[i] == oldSky[i] && blk[i] == oldBlk[i]) continue;
-                    int cx = x >> 4, cz = z >> 4, lx = x & 15, lz = z & 15;
-                    changed->insert(cx + cz * WORLD_CHUNKS_X);
-                    if (lx == 0 && cx > 0) changed->insert(cx - 1 + cz * WORLD_CHUNKS_X);
-                    if (lx == 15 && cx < WORLD_CHUNKS_X - 1) changed->insert(cx + 1 + cz * WORLD_CHUNKS_X);
-                    if (lz == 0 && cz > 0) changed->insert(cx + (cz - 1) * WORLD_CHUNKS_X);
-                    if (lz == 15 && cz < WORLD_CHUNKS_Z - 1) changed->insert(cx + (cz + 1) * WORLD_CHUNKS_X);
-                    break;
-                }
-    }
+    flood(&Chunk::sky, qS);
+    flood(&Chunk::blk, qB);
 }
 
 int World::lightAt(int x, int y, int z) const {
     if (y >= WORLD_H) return 15;
-    if (y < 0 || x < 0 || x >= WORLD_W || z < 0 || z >= WORLD_D) return 0;
-    int i = idx(x, y, z);
-    return sky[i] > blk[i] ? sky[i] : blk[i];
+    if (y < 0) return 0;
+    const Chunk* c = chunkAt(x >> 4, z >> 4);
+    if (!c) return 0;
+    int i = cidx(x & 15, y, z & 15);
+    return c->sky[i] > c->blk[i] ? c->sky[i] : c->blk[i];
 }
 
 float World::brightness(float x, float y, float z) const {
@@ -1225,7 +1421,6 @@ ChunkGeom buildChunkGeom(const World& world, int cx, int cz) {
                     const Face& f = FACES[fi];
                     int nx = wx + f.n[0], ny = y + f.n[1], nz = wz + f.n[2];
                     if (ny < 0) continue;
-                    if (nx < 0 || nx >= WORLD_W || nz < 0 || nz >= WORLD_D) continue; // внешняя стена мира
                     uint8_t nb = world.get(nx, ny, nz);
                     if (nb != B_AIR && (nb == id || !BLOCKS[nb].transparent)) continue; // грань закрыта соседом
                     int tile = f.kind == 1 ? def.top : f.kind == 2 ? def.bottom : def.side;
@@ -1261,10 +1456,9 @@ ChunkGeom buildChunkGeom(const World& world, int cx, int cz) {
 namespace bc {
 
 void Player::spawn() {
-    int x = WORLD_W / 2, z = WORLD_D / 2;
-    pos.x = x + 0.5f;
-    pos.z = z + 0.5f;
-    pos.y = (float)world->surfaceY(x, z) + 1.01f;
+    pos.x = 0.5f;
+    pos.z = 0.5f;
+    pos.y = (float)world->surfaceY(0, 0) + 1.01f;
     vel.x = vel.y = vel.z = 0;
 }
 
@@ -1441,10 +1635,10 @@ void Sheep::update(float dt) {
 
 std::vector<Vec3f> findSheepSpawns(const World& world, int count, RNG& rng) {
     std::vector<Vec3f> out;
-    float cx = WORLD_W / 2.0f, cz = WORLD_D / 2.0f;
     for (int tries = 0; tries < 3000 && (int)out.size() < count; tries++) {
-        int x = 4 + rng.floorMul(WORLD_W - 8), z = 4 + rng.floorMul(WORLD_D - 8);
-        if (std::hypot(x - cx, z - cz) < 4) continue;
+        int x = -48 + rng.floorMul(97), z = -48 + rng.floorMul(97);
+        if (std::hypot((float)x, (float)z) < 4) continue;
+        if (!world.hasChunk(x >> 4, z >> 4)) continue;
         int y = world.surfaceY(x, z);
         if (world.get(x, y, z) != B_GRASS) continue;
         if (world.get(x, y + 1, z) != B_AIR || world.get(x, y + 2, z) != B_AIR) continue;
@@ -1463,7 +1657,7 @@ bool findSheepSpawnNear(const World& world, float px, float pz, RNG& rng, float 
         float r = minR + rng.next() * (maxR - minR);
         int x = (int)std::floor(px + std::cos(a) * r);
         int z = (int)std::floor(pz + std::sin(a) * r);
-        if (x < 2 || z < 2 || x >= WORLD_W - 2 || z >= WORLD_D - 2) continue;
+        if (!world.hasChunk(x >> 4, z >> 4)) continue;
         int y = world.surfaceY(x, z);
         if (world.get(x, y, z) != B_GRASS || world.get(x, y + 1, z) != B_AIR || world.get(x, y + 2, z) != B_AIR) continue;
         out = {x + 0.5f, y + 1.01f, z + 0.5f};
@@ -1509,18 +1703,27 @@ void DroppedItem::update(float dt) {
 
 // ==================== src/savegame.cpp ====================
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <ctime>
 
 namespace bc {
 
-static void computeMods(const World& world, std::vector<uint32_t>& mods) {
-    mods.clear();
-    for (size_t i = 0; i < world.data.size(); i++)
-        if (world.data[i] != world.baseline[i]) {
-            mods.push_back((uint32_t)i);
-            mods.push_back(world.data[i]);
-        }
+static void computeChunkMods(const World& world, std::vector<ChunkModRec>& out) {
+    out.clear();
+    std::vector<uint8_t> base;
+    world.forEachChunk([&](int cx, int cz, const Chunk& c) {
+        World::baselineChunk(cx, cz, base);
+        ChunkModRec r;
+        r.cx = cx;
+        r.cz = cz;
+        for (int i = 0; i < CHUNK_CELLS; i++)
+            if (c.data[i] != base[i]) {
+                r.pairs.push_back((uint32_t)i);
+                r.pairs.push_back(c.data[i]);
+            }
+        if (!r.pairs.empty()) out.push_back(std::move(r));
+    });
 }
 
 bool saveGameFile(const std::string& path, const World& world, const Player& player,
@@ -1528,9 +1731,9 @@ bool saveGameFile(const std::string& path, const World& world, const Player& pla
                   const Inventory& inv, bool creative, const int* chot, int slot) {
     std::ofstream f(path);
     if (!f) return false;
-    std::vector<uint32_t> mods;
-    computeMods(world, mods);
-    f << "BARCOSAVE1\n";
+    std::vector<ChunkModRec> recs;
+    computeChunkMods(world, recs);
+    f << "BARCOSAVE2\n";
     f << "meta " << (int)SEED << " " << GEN_VERSION << " " << (long long)time(nullptr) << "\n";
     f << "player " << player.pos.x << " " << player.pos.y << " " << player.pos.z << " "
       << player.yaw << " " << player.pitch << "\n";
@@ -1554,11 +1757,14 @@ bool saveGameFile(const std::string& path, const World& world, const Player& pla
     f << "sheep " << sheepList.size() << "\n";
     for (const Sheep& sh : sheepList)
         f << sh.pos.x << " " << sh.pos.y << " " << sh.pos.z << " " << sh.yaw << " " << sh.hp << "\n";
-    f << "mods " << mods.size() << "\n";
-    for (size_t i = 0; i < mods.size(); i++) {
-        f << mods[i];
-        if ((i % 16) == 15 || i + 1 == mods.size()) f << "\n";
-        else f << " ";
+    f << "chunks " << recs.size() << "\n";
+    for (const ChunkModRec& r : recs) {
+        f << "chunk " << r.cx << " " << r.cz << " " << r.pairs.size() << "\n";
+        for (size_t i = 0; i < r.pairs.size(); i++) {
+            f << r.pairs[i];
+            if ((i % 16) == 15 || i + 1 == r.pairs.size()) f << "\n";
+            else f << " ";
+        }
     }
     return (bool)f;
 }
@@ -1567,7 +1773,7 @@ std::optional<SaveData> loadGameFile(const std::string& path) {
     std::ifstream f(path);
     if (!f) return std::nullopt;
     std::string tag;
-    if (!(f >> tag) || tag != "BARCOSAVE1") return std::nullopt;
+    if (!(f >> tag) || tag != "BARCOSAVE2") return std::nullopt;
     SaveData sd;
     std::string tok;
     int seed = -1, gen = -1;
@@ -1611,24 +1817,37 @@ std::optional<SaveData> loadGameFile(const std::string& path) {
         if (!(f >> s.x >> s.y >> s.z >> s.yaw >> s.hp)) return std::nullopt;
         sd.sheep.push_back(s);
     }
-    if (!(f >> tok) || tok != "mods") return std::nullopt;
-    size_t nm;
-    if (!(f >> nm)) return std::nullopt;
-    for (size_t i = 0; i < nm; i++) {
-        uint32_t v;
-        if (!(f >> v)) return std::nullopt;
-        sd.mods.push_back(v);
+    if (!(f >> tok) || tok != "chunks") return std::nullopt;
+    int nc;
+    if (!(f >> nc)) return std::nullopt;
+    for (int i = 0; i < nc && i < 100000; i++) {
+        if (!(f >> tok) || tok != "chunk") return std::nullopt;
+        ChunkModRec r;
+        size_t np;
+        if (!(f >> r.cx >> r.cz >> np)) return std::nullopt;
+        for (size_t k = 0; k < np; k++) {
+            uint32_t v;
+            if (!(f >> v)) return std::nullopt;
+            r.pairs.push_back(v);
+        }
+        sd.chunks.push_back(std::move(r));
     }
     sd.ok = true;
     return sd;
 }
 
-void applyMods(World& world, const std::vector<uint32_t>& mods) {
-    for (size_t i = 0; i + 1 < mods.size(); i += 2) {
-        uint32_t idx = mods[i], id = mods[i + 1];
-        if (idx < world.data.size() && (id == 0 || id < B_COUNT)) world.data[idx] = (uint8_t)id;
+void applyMods(World& world, const std::vector<ChunkModRec>& chunks) {
+    for (const ChunkModRec& r : chunks) {
+        world.ensureChunk(r.cx, r.cz);
+        Chunk* c = world.chunkAt(r.cx, r.cz);
+        if (!c) continue;
+        for (size_t i = 0; i + 1 < r.pairs.size(); i += 2) {
+            uint32_t idx = r.pairs[i], id = r.pairs[i + 1];
+            if (idx < (uint32_t)CHUNK_CELLS && (id == 0 || id < B_COUNT)) c->data[idx] = (uint8_t)id;
+        }
     }
-    world.relightAll();
+    for (const ChunkModRec& r : chunks)
+        world.relightAround(r.cx, r.cz);
 }
 
 void removeSaveFile(const std::string& path) { std::remove(path.c_str()); }
@@ -1647,6 +1866,7 @@ void removeSaveFile(const std::string& path) { std::remove(path.c_str()); }
 #include <cstdlib>
 #include <cmath>
 #include <ctime>
+#include <unordered_map>
 
 
 using namespace bc;
@@ -1859,13 +2079,16 @@ int main() {
     bool saved = false;
     if (auto sd = loadGameFile(SAVE_PATH)) {
         saved = true;
-        applyMods(world, sd->mods);
+        applyMods(world, sd->chunks);
+        world.prepareArea((int)std::floor(sd->px) >> 4, (int)std::floor(sd->pz) >> 4);
         if (!player.collides(sd->px, sd->py, sd->pz)) {
             player.pos.x = sd->px;
             player.pos.y = sd->py;
             player.pos.z = sd->pz;
             player.yaw = sd->yaw;
             player.pitch = std::max(-1.55f, std::min(1.55f, sd->pitch));
+        } else {
+            player.spawn();
         }
         if (sd->slot >= 0 && sd->slot < HOTBAR_SIZE) slot = sd->slot;
         creative = sd->creative;
@@ -1892,6 +2115,7 @@ int main() {
             for (int k = 0; k < 40 && sh.collides(sh.pos.x, sh.pos.y, sh.pos.z); k++) sh.pos.y += 0.5f;
         }
     } else {
+        world.prepareArea(0, 0);
         player.spawn();
         for (const Vec3f& p : findSheepSpawns(world, SHEEP_COUNT, spawnRng))
             sheepList.push_back(Sheep(&world, p.x, p.y, p.z));
@@ -1900,27 +2124,35 @@ int main() {
     playText = saved ? TR(cyr, "Нажмите, чтобы продолжить", "Click to continue")
                      : TR(cyr, "Нажмите, чтобы играть", "Click to play");
 
-    // ---------- меши чанков ----------
-    std::vector<ChunkMeshes> chunks(WORLD_CHUNKS_X * WORLD_CHUNKS_Z);
-    auto rebuildChunk = [&](int ci) {
-        ChunkGeom geom = buildChunkGeom(world, ci % WORLD_CHUNKS_X, ci / WORLD_CHUNKS_X);
-        uploadBufs(chunks[ci].opaque, geom.opaque);
-        uploadBufs(chunks[ci].trans, geom.trans);
-        chunks[ci].built = true;
+    // ---------- меши чанков (мир бесконечный: карта чанк -> меши) ----------
+    std::unordered_map<uint64_t, ChunkMeshes> meshes;
+    std::set<uint64_t> dirtyMeshes;
+    auto rebuildChunkKey = [&](uint64_t k) {
+        ChunkGeom geom = buildChunkGeom(world, keyCx(k), keyCz(k));
+        ChunkMeshes& cm = meshes[k];
+        uploadBufs(cm.opaque, geom.opaque);
+        uploadBufs(cm.trans, geom.trans);
+        cm.built = true;
     };
-    for (int ci = 0; ci < (int)chunks.size(); ci++) rebuildChunk(ci);
+    {
+        int pcx = (int)std::floor(player.pos.x) >> 4, pcz = (int)std::floor(player.pos.z) >> 4;
+        for (int dz = -RENDER_RADIUS; dz <= RENDER_RADIUS; dz++)
+            for (int dx = -RENDER_RADIUS; dx <= RENDER_RADIUS; dx++)
+                rebuildChunkKey(chunkKey(pcx + dx, pcz + dz));
+    }
 
     auto setBlock = [&](int x, int y, int z, uint8_t id) {
         world.set(x, y, z, id);
-        int cx = x / CHUNK, cz = z / CHUNK;
-        int lx = x - cx * CHUNK, lz = z - cz * CHUNK;
-        std::set<int> dirty = {cx + cz * WORLD_CHUNKS_X};
-        if (lx == 0 && cx > 0) dirty.insert(cx - 1 + cz * WORLD_CHUNKS_X);
-        if (lx == CHUNK - 1 && cx < WORLD_CHUNKS_X - 1) dirty.insert(cx + 1 + cz * WORLD_CHUNKS_X);
-        if (lz == 0 && cz > 0) dirty.insert(cx + (cz - 1) * WORLD_CHUNKS_X);
-        if (lz == CHUNK - 1 && cz < WORLD_CHUNKS_Z - 1) dirty.insert(cx + (cz + 1) * WORLD_CHUNKS_X);
-        for (int ci : world.updateLight(x, z)) dirty.insert(ci);
-        for (int ci : dirty) rebuildChunk(ci);
+        int cx = x >> 4, cz = z >> 4, lx = x & 15, lz = z & 15;
+        dirtyMeshes.insert(chunkKey(cx, cz));
+        if (lx == 0) dirtyMeshes.insert(chunkKey(cx - 1, cz));
+        if (lx == CHUNK - 1) dirtyMeshes.insert(chunkKey(cx + 1, cz));
+        if (lz == 0) dirtyMeshes.insert(chunkKey(cx, cz - 1));
+        if (lz == CHUNK - 1) dirtyMeshes.insert(chunkKey(cx, cz + 1));
+        for (uint64_t k : world.updateLight(x, z)) dirtyMeshes.insert(k);
+        for (uint64_t k : dirtyMeshes)
+            if (meshes.count(k)) rebuildChunkKey(k);
+        dirtyMeshes.clear();
     };
 
     std::vector<Mesh> dropMeshes(B_COUNT);
@@ -2063,6 +2295,7 @@ int main() {
         removeSaveFile(SAVE_PATH);
         world = World();
         player.bind(&world);
+        world.prepareArea(0, 0);
         player.spawn();
         inv = Inventory();
         creative = false;
@@ -2072,7 +2305,15 @@ int main() {
         drops.clear();
         for (const Vec3f& p : findSheepSpawns(world, SHEEP_COUNT, spawnRng))
             sheepList.push_back(Sheep(&world, p.x, p.y, p.z));
-        for (int ci = 0; ci < (int)chunks.size(); ci++) rebuildChunk(ci);
+        for (auto& kv : meshes) {
+            for (Mesh& m : kv.second.opaque) UnloadMesh(m);
+            for (Mesh& m : kv.second.trans) UnloadMesh(m);
+        }
+        meshes.clear();
+        dirtyMeshes.clear();
+        for (int dz = -RENDER_RADIUS; dz <= RENDER_RADIUS; dz++)
+            for (int dx = -RENDER_RADIUS; dx <= RENDER_RADIUS; dx++)
+                rebuildChunkKey(chunkKey(dx, dz));
         saved = false;
         started = false;
         invOpen = false;
@@ -2125,8 +2366,8 @@ int main() {
     auto recipeText = [&](int k, char* buf, size_t n) {
         const Recipe& r = RECIPES[k];
         std::string s = std::to_string(r.n) + "x " + blockName(cyr, r.out) + "  <-  ";
-        int need[16] = {0};
-        int order[16], no = 0;
+        int need[32] = {0};
+        int order[32], no = 0;
         for (int j = 0; j < r.ning; j++) {
             int id = r.ing[j];
             if (need[id] == 0) order[no++] = id;
@@ -2142,9 +2383,9 @@ int main() {
 
     auto recipeAvailable = [&](int k) {
         const Recipe& r = RECIPES[k];
-        int need[16] = {0};
+        int need[32] = {0};
         for (int j = 0; j < r.ning; j++) need[r.ing[j]]++;
-        for (int id = 0; id < 16; id++)
+        for (int id = 0; id < 32; id++)
             if (need[id] > 0 && inv.count(id) + craftGrid.count(id) < need[id]) return false;
         return true;
     };
@@ -2273,6 +2514,10 @@ int main() {
         }
 
         if (locked && !invOpen) {
+            // стриминг мира: догенерация чанков вокруг игрока (по 2 за кадр)
+            int pcxs = (int)std::floor(player.pos.x) >> 4, pczs = (int)std::floor(player.pos.z) >> 4;
+            world.generateAround(pcxs, pczs, 2, &dirtyMeshes);
+
             Vector2 md = GetMouseDelta();
             player.yaw -= md.x * 0.0022f;
             player.pitch -= md.y * 0.0022f;
@@ -2353,6 +2598,39 @@ int main() {
         if (invOpen) handleInventoryInput();
         updateHit();
 
+        // ---------- перестройка мешей чанков ----------
+        int pcxm = (int)std::floor(player.pos.x) >> 4, pczm = (int)std::floor(player.pos.z) >> 4;
+        {
+            int rebuilt = 0;
+            for (auto it = dirtyMeshes.begin(); it != dirtyMeshes.end();) {
+                uint64_t k = *it;
+                if (meshes.count(k)) {
+                    if (rebuilt >= 8) break;
+                    rebuildChunkKey(k);
+                    rebuilt++;
+                }
+                it = dirtyMeshes.erase(it);
+            }
+            int builtNew = 0;
+            for (int r = 0; r <= RENDER_RADIUS && builtNew < 2; r++)
+                for (int dz = -r; dz <= r && builtNew < 2; dz++)
+                    for (int dx = -r; dx <= r && builtNew < 2; dx++) {
+                        if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                        uint64_t k = chunkKey(pcxm + dx, pczm + dz);
+                        if (meshes.count(k) || !world.hasChunk(pcxm + dx, pczm + dz)) continue;
+                        rebuildChunkKey(k);
+                        builtNew++;
+                    }
+            for (auto it = meshes.begin(); it != meshes.end();) {
+                int dx = keyCx(it->first) - pcxm, dz = keyCz(it->first) - pczm;
+                if (std::max(std::abs(dx), std::abs(dz)) > RENDER_RADIUS + 1) {
+                    for (Mesh& m : it->second.opaque) UnloadMesh(m);
+                    for (Mesh& m : it->second.trans) UnloadMesh(m);
+                    it = meshes.erase(it);
+                } else it++;
+            }
+        }
+
         Vec3f eye = player.eye(), dir = player.lookDir();
         float targetFov = IsKeyDown(KEY_C) ? ZOOM_FOV : BASE_FOV;
         fov += (targetFov - fov) * std::min(1.0f, dt * 14);
@@ -2364,13 +2642,13 @@ int main() {
         ClearBackground(Color{0x87, 0xce, 0xeb, 255});
         BeginMode3D(camera);
 
-        for (const ChunkMeshes& cm : chunks)
-            for (const Mesh& m : cm.opaque)
+        for (auto& kv : meshes)
+            for (const Mesh& m : kv.second.opaque)
                 DrawMesh(m, matOpaque, MatrixIdentity());
 
         rlDisableDepthMask();
-        for (const ChunkMeshes& cm : chunks)
-            for (const Mesh& m : cm.trans)
+        for (auto& kv : meshes)
+            for (const Mesh& m : kv.second.trans)
                 DrawMesh(m, matTrans, MatrixIdentity());
         rlEnableDepthMask();
 
@@ -2476,8 +2754,9 @@ int main() {
             drawText(font, b, 11, 51, 16, BLACK);
             drawText(font, b, 10, 50, 16, WHITE);
             int L = world.lightAt((int)player.pos.x, (int)(player.pos.y + 1), (int)player.pos.z);
-            snprintf(b, sizeof b, "%s: %d/15 | %s: %d", TR(cyr, "Свет", "Light"), L,
-                     TR(cyr, "Овец", "Sheep"), (int)sheepList.size());
+            snprintf(b, sizeof b, "%s: %d/15 | %s: %d | %s: %d", TR(cyr, "Свет", "Light"), L,
+                     TR(cyr, "Овец", "Sheep"), (int)sheepList.size(),
+                     TR(cyr, "Чанков", "Chunks"), (int)world.chunkCount());
             drawText(font, b, 11, 71, 16, BLACK);
             drawText(font, b, 10, 70, 16, WHITE);
         }
@@ -2535,7 +2814,7 @@ int main() {
         }
 
         if (!locked && !invOpen) {
-            float mw = 500, mh = 340;
+            float mw = 500, mh = 366;
             float mx = (sw - mw) / 2, my = (shh - mh) / 2;
             DrawRectangle(0, 0, (float)sw, (float)shh, Color{0, 0, 0, 120});
             DrawRectangle(mx, my, mw, mh, Color{15, 15, 20, 240});
@@ -2551,6 +2830,7 @@ int main() {
                 TR(cyr, "Колесо или 1–9 — слот, C — зум (зажать)", "Wheel or 1–9 — hotbar slot, C — zoom (hold)"),
                 TR(cyr, "E — инвентарь и крафт, G — творческий режим", "E — inventory & crafting, G — creative mode"),
                 TR(cyr, "N — новый мир, F5 — сохранить", "N — new world, F5 — save"),
+                TR(cyr, "Мир бесконечный — чанки генерируются на ходу", "The world is endless — chunks stream in as you walk"),
                 TR(cyr, "Esc — пауза (ещё раз — выход)", "Esc — pause (again — quit)"),
                 saved ? TR(cyr, "Сохранение: barnocraft-save.txt", "Save file: barnocraft-save.txt")
                       : TR(cyr, "Мир ещё не сохранялся", "World not saved yet"),
@@ -2574,9 +2854,9 @@ int main() {
     }
 
     saveGame(true);
-    for (ChunkMeshes& cm : chunks) {
-        for (Mesh& m : cm.opaque) UnloadMesh(m);
-        for (Mesh& m : cm.trans) UnloadMesh(m);
+    for (auto& kv : meshes) {
+        for (Mesh& m : kv.second.opaque) UnloadMesh(m);
+        for (Mesh& m : kv.second.trans) UnloadMesh(m);
     }
     for (Mesh& m : dropMeshes)
         if (m.vertexCount > 0) UnloadMesh(m);
