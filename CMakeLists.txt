@@ -16,19 +16,5 @@ if (NOT raylib_FOUND)
     FetchContent_MakeAvailable(raylib)
 endif()
 
-add_executable(barnocraft
-    src/main.cpp
-    src/world.cpp
-    src/mesher.cpp
-    src/entities.cpp
-    src/savegame.cpp
-)
+add_executable(barnocraft barnocraft.cpp)
 target_link_libraries(barnocraft PRIVATE raylib)
-
-add_executable(logic_test
-    tests/logic_test.cpp
-    src/world.cpp
-    src/mesher.cpp
-    src/entities.cpp
-    src/savegame.cpp
-)

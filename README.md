@@ -1,51 +1,30 @@
 # Barnocraft C++ (raylib)
 
 Воксельная песочница в духе Minecraft — полный порт веб-версии (three.js) на C++17
-с рендером на [raylib](https://www.raylib.com/). Без внешних зависимостей, кроме raylib.
-
-## Возможности
-
-- Процедурный мир 80×32×80 (сид 1337): холмы, пещеры, деревья, руды угля и железа
-- Затенение flood-fill: солнечный свет + свет факелов и фонарей
-- Копание/установка блоков, выпадающие предметы
-- Инвентарь (27 слотов) и крафт 2×2: доски, факелы, каменные кирпичи, фонарь
-- Овцы с ИИ (гуляют/паникуют), дают шерсть
-- Творческий режим (клавиша **G**)
-- Сохранение в `barnocraft-save.txt` (автосейв каждые 20 секунд, F5 — вручную)
-- Текстуры генерируются кодом (как в оригинале), интерфейс на русском и английском
+с рендером на [raylib](https://www.raylib.com/). Весь код — в одном файле
+`barnocraft.cpp` (~2600 строк), внешняя зависимость только raylib.
 
 ## Установка на Arch Linux
 
 ```bash
-sudo pacman -S --needed base-devel cmake raylib
-# опционально, для кириллицы в интерфейсе:
-sudo pacman -S --needed ttf-dejavu
+sudo pacman -S --needed base-devel raylib ttf-dejavu
 ```
 
 ## Сборка и запуск
 
-Вариант 1 — Makefile (проще):
-
 ```bash
-make
+g++ -O2 -std=c++17 barnocraft.cpp -o barnocraft $(pkg-config --cflags --libs raylib)
 ./barnocraft
 ```
 
-Вариант 2 — CMake:
+или:
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-./build/barnocraft
+make            # или: cmake -B build && cmake --build build -j
+./barnocraft
 ```
 
 Если raylib не установлен системно, CMake сам скачает и соберёт raylib 5.5 (FetchContent).
-
-Проверка игровой логики (headless, без окна):
-
-```bash
-make test        # или: cmake --build build --target logic_test && ./build/logic_test
-```
 
 > Игра ищет TTF-шрифт с кириллицей (DejaVu/Liberation/Noto/FreeSans). Если его нет —
 > интерфейс будет на английском стандартным шрифтом.
@@ -67,18 +46,4 @@ make test        # или: cmake --build build --target logic_test && ./build/lo
 | N              | новый мир (в меню)                              |
 | Esc            | пауза, ещё раз — выход                          |
 
-## Структура проекта
-
-```
-src/rng.h          — mulberry32, шум (порты из оригинала)
-src/blocks.h       — блоки, тайлы, процедурный атлас текстур
-src/world.*        — генерация мира, пещеры, руды, освещение
-src/mesher.*       — сборка меша чанков (отсечение граней, факелы-квады)
-src/entities.*     — игрок (физика), овцы, дропы, воксельный рейкаст
-src/inventory.h    — инвентарь, клики слотов, рецепты, крафт
-src/savegame.*     — текстовые сейвы (только отличия от сгенерированного мира)
-src/main.cpp       — окно, рендер, ввод, UI, главный цикл
-tests/logic_test   — headless-тесты логики (без raylib)
-```
-
-Сохранение пишется в текущий каталог: `barnocraft-save.txt`.
+Сохранение пишется в текущий каталог: `barnocraft-save.txt` (автосейв каждые 20 с).
