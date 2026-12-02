@@ -85,7 +85,8 @@ constexpr int WORLD_H = 32;
 // Мир бесконечный: чанки 16x32x16 генерируются вокруг игрока.
 constexpr int RENDER_RADIUS = 3; // радиус мешей вокруг игрока (7x7 чанков)
 constexpr int GEN_RADIUS = 4;    // радиус сгенерированных данных (9x9 чанков)
-constexpr u32 SEED = 1337;
+// Сид текущего мира (задаётся при создании/загрузке мира в main)
+inline u32 g_seed = 1337;
 constexpr float REACH = 5.0f;
 constexpr int SHEEP_COUNT = 10;
 constexpr int SHEEP_MIN = 6;
@@ -177,244 +178,6 @@ constexpr BlockId CREATIVE_DEFAULT_HOT[HOTBAR_SIZE] = {B_GRASS, B_DIRT, B_STONE,
 // ---------- Процедурный текстурный атлас 16x16 на тайл ----------
 
 inline int clamp255(float v) { return v < 0 ? 0 : v > 255 ? 255 : (int)std::lround(v); }
-
-struct AtlasPixels {
-    int w = TILE_SIZE * TILE_COUNT, h = TILE_SIZE;
-    uint8_t px[TILE_SIZE * TILE_COUNT * TILE_SIZE * 4];
-
-    void set(int x, int y, int r, int g, int b, int a = 255) {
-        int i = (y * w + x) * 4;
-        px[i] = (uint8_t)r; px[i + 1] = (uint8_t)g; px[i + 2] = (uint8_t)b; px[i + 3] = (uint8_t)a;
-    }
-    // смешивание поверх уже нарисованного (как ctx.fillStyle с альфой)
-    void blend(int x, int y, int r, int g, int b, float a) {
-        int i = (y * w + x) * 4;
-        float da = px[i + 3] / 255.0f;
-        float outA = a + da * (1 - a);
-        if (outA <= 0) { set(x, y, 0, 0, 0, 0); return; }
-        float outR = (r * a + px[i] * da * (1 - a)) / outA;
-        float outG = (g * a + px[i + 1] * da * (1 - a)) / outA;
-        float outB = (b * a + px[i + 2] * da * (1 - a)) / outA;
-        set(x, y, (int)std::lround(outR), (int)std::lround(outG), (int)std::lround(outB), (int)std::lround(outA * 255));
-    }
-    void clearTile(int ox) {
-        for (int y = 0; y < TILE_SIZE; y++)
-            for (int x = 0; x < TILE_SIZE; x++) set(ox + x, y, 0, 0, 0, 0);
-    }
-};
-
-inline void noisyFill(AtlasPixels& a, int ox, RNG& rand, int base0, int base1, int base2, float variation) {
-    for (int y = 0; y < TILE_SIZE; y++)
-        for (int x = 0; x < TILE_SIZE; x++) {
-            float k = (rand.next() - 0.5f) * variation;
-            a.set(ox + x, y, clamp255(base0 + k), clamp255(base1 + k), clamp255(base2 + k));
-        }
-}
-
-inline void paintOre(AtlasPixels& a, int ox, RNG& rand, int c0r, int c0g, int c0b, int c1r, int c1g, int c1b, int c2r, int c2g, int c2b) {
-    // stone
-    noisyFill(a, ox, rand, 126, 126, 128, 30);
-    for (int i = 0; i < 14; i++) {
-        int x = rand.floorMul(16), y = rand.floorMul(16);
-        int wpx = 1 + rand.floorMul(2);
-        for (int k = 0; k < wpx; k++) a.blend(ox + x + k, y, 60, 60, 60, 0.45f);
-    }
-    for (int i = 0; i < 7; i++) {
-        int cx = 1 + rand.floorMul(13), cy = 1 + rand.floorMul(13);
-        int sel = rand.floorMul(3);
-        int r = sel == 0 ? c0r : sel == 1 ? c1r : c2r;
-        int g = sel == 0 ? c0g : sel == 1 ? c1g : c2g;
-        int b = sel == 0 ? c0b : sel == 1 ? c1b : c2b;
-        a.set(ox + cx, cy, r, g, b);
-        a.set(ox + cx + 1, cy, r, g, b);
-        a.set(ox + cx, cy + 1, r, g, b);
-        a.set(ox + cx + 1, cy + 1, r, g, b);
-        if (rand.next() < 0.6f) a.set(ox + cx + 2, cy + 1, r, g, b);
-        if (rand.next() < 0.6f) a.set(ox + cx - 1, cy, r, g, b);
-    }
-}
-
-// Рисует все тайлы атласа детерминированно (как makeAtlasCanvas веб-версии)
-inline AtlasPixels paintAtlas() {
-    AtlasPixels a{};
-    for (int t = 0; t < TILE_COUNT; t++) {
-        int ox = t * TILE_SIZE;
-        RNG rand(1000 + t * 77);
-        switch (t) {
-        case T_GRASS_TOP:
-            noisyFill(a, ox, rand, 92, 158, 58, 44);
-            break;
-        case T_DIRT:
-            noisyFill(a, ox, rand, 134, 96, 67, 30);
-            for (int i = 0; i < 10; i++)
-                a.blend(ox + rand.floorMul(16), rand.floorMul(16), 70, 45, 30, 0.5f);
-            break;
-        case T_GRASS_SIDE: {
-            // dirt
-            noisyFill(a, ox, rand, 134, 96, 67, 30);
-            for (int i = 0; i < 10; i++)
-                a.blend(ox + rand.floorMul(16), rand.floorMul(16), 70, 45, 30, 0.5f);
-            for (int x = 0; x < TILE_SIZE; x++) {
-                int depth = 3 + (rand.next() < 0.45f ? 1 : 0) + (rand.next() < 0.2f ? 1 : 0);
-                for (int y = 0; y < depth; y++) {
-                    float k = (rand.next() - 0.5f) * 40;
-                    a.set(ox + x, y, clamp255(92 + k), clamp255(158 + k), clamp255(58 + k));
-                }
-            }
-            break;
-        }
-        case T_STONE:
-            noisyFill(a, ox, rand, 126, 126, 128, 30);
-            for (int i = 0; i < 14; i++) {
-                int x = rand.floorMul(16), y = rand.floorMul(16);
-                int wpx = 1 + rand.floorMul(2);
-                for (int k = 0; k < wpx; k++) a.blend(ox + x + k, y, 60, 60, 60, 0.45f);
-            }
-            break;
-        case T_BEDROCK:
-            noisyFill(a, ox, rand, 58, 58, 60, 70);
-            break;
-        case T_WOOD_SIDE:
-            for (int x = 0; x < TILE_SIZE; x++) {
-                float stripe = (x % 4 == 0 || x % 4 == 3) ? -14 : 8;
-                for (int y = 0; y < TILE_SIZE; y++) {
-                    float k = stripe + (rand.next() - 0.5f) * 18;
-                    a.set(ox + x, y, clamp255(104 + k), clamp255(82 + k), clamp255(50 + k));
-                }
-            }
-            break;
-        case T_WOOD_TOP:
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) {
-                    float dx = x - 7.5f, dy = y - 7.5f;
-                    float d = std::fmax(std::fabs(dx), std::fabs(dy));
-                    int ring = (int)std::floor(d) % 2;
-                    float edge = d > 6.5f ? -35 : 0;
-                    float k = (ring ? -14 : 8) + edge + (rand.next() - 0.5f) * 10;
-                    a.set(ox + x, y, clamp255(160 + k), clamp255(130 + k), clamp255(80 + k));
-                }
-            break;
-        case T_GLASS:
-            a.clearTile(ox);
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) a.blend(ox + x, y, 190, 225, 255, 0.18f);
-            for (int x = 0; x < TILE_SIZE; x++) {
-                a.blend(ox + x, 0, 210, 235, 255, 0.9f);
-                a.blend(ox + x, TILE_SIZE - 1, 210, 235, 255, 0.9f);
-            }
-            for (int y = 0; y < TILE_SIZE; y++) {
-                a.blend(ox, y, 210, 235, 255, 0.9f);
-                a.blend(ox + TILE_SIZE - 1, y, 210, 235, 255, 0.9f);
-            }
-            for (int i = 0; i < 4; i++) a.blend(ox + 3 + i, 3 + i, 255, 255, 255, 0.7f);
-            for (int i = 0; i < 2; i++) a.blend(ox + 3 + i, 8 + i, 255, 255, 255, 0.7f);
-            break;
-        case T_LEAVES:
-            noisyFill(a, ox, rand, 46, 118, 38, 70);
-            for (int i = 0; i < 18; i++) {
-                int x = rand.floorMul(16), y = rand.floorMul(16);
-                a.blend(ox + x, y, 20, 60, 20, 0.6f);
-                if (x + 1 < TILE_SIZE) a.blend(ox + x + 1, y, 20, 60, 20, 0.6f);
-            }
-            break;
-        case T_WOOL:
-            noisyFill(a, ox, rand, 236, 236, 231, 16);
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++)
-                    if ((x + y * 2) % 5 == 0) a.blend(ox + x, y, 160, 160, 150, 0.28f);
-            break;
-        case T_COAL_ORE:
-            paintOre(a, ox, rand, 28, 28, 30, 46, 46, 50, 20, 20, 22);
-            break;
-        case T_IRON_ORE:
-            paintOre(a, ox, rand, 214, 172, 142, 196, 150, 120, 232, 196, 168);
-            break;
-        case T_PLANKS:
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) {
-                    int row = y >> 2;
-                    float k = (row % 2 ? -8 : 8) + (rand.next() - 0.5f) * 16;
-                    if (y % 4 == 3) k -= 34;
-                    if ((x + (row % 2 ? 8 : 0)) % 16 == 0 && y % 4 != 3) k -= 26;
-                    a.set(ox + x, y, clamp255(178 + k), clamp255(140 + k), clamp255(84 + k));
-                }
-            break;
-        case T_STONE_BRICKS:
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) {
-                    int row = y >> 2;
-                    bool mortar = (y % 4 == 3) || ((x + (row % 2 ? 4 : 0)) % 8 == 0);
-                    float k = (rand.next() - 0.5f) * 18;
-                    if (mortar) a.set(ox + x, y, clamp255(88 + k / 2), clamp255(88 + k / 2), clamp255(92 + k / 2));
-                    else a.set(ox + x, y, clamp255(136 + k), clamp255(136 + k), clamp255(140 + k));
-                }
-            break;
-        case T_TORCH:
-            a.clearTile(ox);
-            for (int y = 8; y < TILE_SIZE; y++)
-                for (int x = 7; x <= 8; x++) {
-                    float k = (rand.next() - 0.5f) * 24 + (x == 7 ? 8 : -8);
-                    a.set(ox + x, y, clamp255(130 + k), clamp255(92 + k), clamp255(50 + k));
-                }
-            a.set(ox + 6, 4, 255, 150, 30); a.set(ox + 7, 4, 255, 150, 30);
-            a.set(ox + 8, 4, 255, 150, 30); a.set(ox + 9, 4, 255, 150, 30);
-            a.set(ox + 7, 3, 255, 150, 30); a.set(ox + 8, 3, 255, 150, 30);
-            a.set(ox + 7, 5, 255, 214, 70); a.set(ox + 8, 5, 255, 214, 70);
-            a.set(ox + 7, 6, 255, 214, 70); a.set(ox + 8, 6, 255, 214, 70);
-            a.set(ox + 7, 7, 255, 214, 70); a.set(ox + 8, 7, 255, 214, 70);
-            a.set(ox + 7, 6, 255, 244, 170); a.set(ox + 8, 6, 255, 244, 170);
-            break;
-        case T_LANTERN:
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) {
-                    bool edge = x == 0 || y == 0 || x == 15 || y == 15;
-                    bool mid = x == 7 || x == 8 || y == 7 || y == 8;
-                    bool core = x >= 4 && x <= 11 && y >= 4 && y <= 11;
-                    float k = (rand.next() - 0.5f) * 14;
-                    int c[3];
-                    if (edge) { c[0] = 118; c[1] = 82; c[2] = 34; }
-                    else if (mid) { c[0] = 200; c[1] = 144; c[2] = 46; }
-                    else if (core) { c[0] = 255; c[1] = 246; c[2] = 190; }
-                    else { c[0] = 255; c[1] = 222; c[2] = 120; }
-                    a.set(ox + x, y, clamp255(c[0] + k), clamp255(c[1] + k), clamp255(c[2] + k));
-                }
-            break;
-        case T_BOOKSHELF:
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) {
-                    bool plankRow = y < 2 || y > 13 || y == 7 || y == 8;
-                    float k = (rand.next() - 0.5f) * 14;
-                    if (plankRow) a.set(ox + x, y, clamp255(178 + k), clamp255(140 + k), clamp255(84 + k));
-                    else {
-                        int shelf = y < 7 ? 0 : 1;
-                        int book = (x + shelf * 3) / 2;
-                        int sel = book % 5;
-                        int c[3] = {168, 64, 60};
-                        if (sel == 1) { c[0] = 74; c[1] = 110; c[2] = 170; }
-                        else if (sel == 2) { c[0] = 190; c[1] = 150; c[2] = 58; }
-                        else if (sel == 3) { c[0] = 88; c[1] = 140; c[2] = 76; }
-                        else if (sel == 4) { c[0] = 140; c[1] = 84; c[2] = 150; }
-                        if ((x + shelf) % 2 == 0) { c[0] = c[0] * 3 / 4; c[1] = c[1] * 3 / 4; c[2] = c[2] * 3 / 4; }
-                        a.set(ox + x, y, clamp255(c[0] + k), clamp255(c[1] + k), clamp255(c[2] + k));
-                    }
-                }
-            break;
-        case T_IRON_BLOCK:
-            for (int y = 0; y < TILE_SIZE; y++)
-                for (int x = 0; x < TILE_SIZE; x++) {
-                    bool edge = x == 0 || y == 0 || x == 15 || y == 15;
-                    bool rivet = (x == 2 || x == 13) && (y == 2 || y == 13);
-                    float k = (rand.next() - 0.5f) * 12;
-                    int c[3] = {218, 222, 228};
-                    if (edge) { c[0] = 168; c[1] = 172; c[2] = 180; }
-                    if (rivet) { c[0] = 148; c[1] = 152; c[2] = 160; }
-                    a.set(ox + x, y, clamp255(c[0] + k), clamp255(c[1] + k), clamp255(c[2] + k));
-                }
-            break;
-        }
-    }
-    return a;
-}
 
 } // namespace bc
 
@@ -874,6 +637,8 @@ struct ChunkModRec {
 
 struct SaveData {
     bool ok = false;
+    int seed = 1337;          // сид мира (BARCOSAVE3)
+    std::string name;         // имя мира (BARCOSAVE3; для старых сейвов пустое)
     float px, py, pz, yaw, pitch;
     int slot;
     bool creative;
@@ -886,7 +651,8 @@ struct SaveData {
 
 bool saveGameFile(const std::string& path, const World& world, const Player& player,
                   const std::vector<Sheep>& sheepList, const std::vector<DroppedItem>& drops,
-                  const Inventory& inv, bool creative, const int* chot, int slot);
+                  const Inventory& inv, bool creative, const int* chot, int slot,
+                  const std::string& name);
 
 std::optional<SaveData> loadGameFile(const std::string& path);
 
@@ -924,8 +690,8 @@ bool World::boxCollides(float px, float py, float pz, float hw, float h) const {
 }
 
 int World::heightAtI(int x, int z) {
-    float n = 0.65f * valueNoise(x / 20.0f, z / 20.0f, (int)SEED) +
-              0.35f * valueNoise(x / 8.0f, z / 8.0f, (int)SEED + 1);
+    float n = 0.65f * valueNoise(x / 20.0f, z / 20.0f, (int)g_seed) +
+              0.35f * valueNoise(x / 8.0f, z / 8.0f, (int)g_seed + 1);
     return 9 + (int)std::floor(n * 10); // примерно 9..18
 }
 
@@ -968,7 +734,7 @@ void World::generateAround(int pcx, int pcz, int maxN, std::set<uint64_t>* dirty
    соседние чанки можно генерировать в любом порядке — результат тот же. */
 void World::generateChunkData(int cx, int cz, Chunk& c) {
     int bx = cx * CHUNK, bz = cz * CHUNK;
-    RNG rand(chunkSeed(cx, cz, SEED + 700));
+    RNG rand(chunkSeed(cx, cz, g_seed + 700));
     auto gh = [&](int x, int z) { return heightAtI(x, z); };
     for (int lz = 0; lz < CHUNK; lz++)
         for (int lx = 0; lx < CHUNK; lx++) {
@@ -988,11 +754,11 @@ void World::generateChunkData(int cx, int cz, Chunk& c) {
     // деревья: обходим колонки с запасом ±2, чтобы кроны через границу чанка совпадали
     for (int z = bz - 2; z < bz + CHUNK + 2; z++)
         for (int x = bx - 2; x < bx + CHUNK + 2; x++) {
-            if (hash2(x, z, (int)SEED + 7) >= 0.012f) continue;
+            if (hash2(x, z, (int)g_seed + 7) >= 0.012f) continue;
             int ground = gh(x, z);
             bool inside = x >= bx && x < bx + CHUNK && z >= bz && z < bz + CHUNK;
             if (inside && c.data[cidx(x - bx, ground, z - bz)] != B_GRASS) continue; // не сажаем над входами в пещеры
-            int trunk = 4 + (int)std::floor(hash2(x, z, (int)SEED + 8) * 2); // 4..5
+            int trunk = 4 + (int)std::floor(hash2(x, z, (int)g_seed + 8) * 2); // 4..5
             int top = ground + trunk;
             if (top + 2 >= WORLD_H) continue;
             auto put = [&](int wx, int wy, int wz, uint8_t id) {
@@ -1005,7 +771,7 @@ void World::generateChunkData(int cx, int cz, Chunk& c) {
                 for (int dz = -r; dz <= r; dz++)
                     for (int dx = -r; dx <= r; dx++) {
                         if (r == 2 && std::abs(dx) == 2 && std::abs(dz) == 2 &&
-                            hash2(x + dx, z + dz + dy * 31, (int)SEED + 9) < 0.55f) continue;
+                            hash2(x + dx, z + dz + dy * 31, (int)g_seed + 9) < 0.55f) continue;
                         put(x + dx, dy, z + dz, B_LEAVES);
                     }
             }
@@ -1728,13 +1494,15 @@ static void computeChunkMods(const World& world, std::vector<ChunkModRec>& out) 
 
 bool saveGameFile(const std::string& path, const World& world, const Player& player,
                   const std::vector<Sheep>& sheepList, const std::vector<DroppedItem>& drops,
-                  const Inventory& inv, bool creative, const int* chot, int slot) {
+                  const Inventory& inv, bool creative, const int* chot, int slot,
+                  const std::string& name) {
     std::ofstream f(path);
     if (!f) return false;
     std::vector<ChunkModRec> recs;
     computeChunkMods(world, recs);
-    f << "BARCOSAVE2\n";
-    f << "meta " << (int)SEED << " " << GEN_VERSION << " " << (long long)time(nullptr) << "\n";
+    f << "BARCOSAVE3\n";
+    f << "meta " << (int)g_seed << " " << GEN_VERSION << " " << (long long)time(nullptr) << "\n";
+    f << "name " << name << "\n";
     f << "player " << player.pos.x << " " << player.pos.y << " " << player.pos.z << " "
       << player.yaw << " " << player.pitch << "\n";
     f << "mode " << slot << " " << (creative ? 1 : 0) << "\n";
@@ -1773,15 +1541,23 @@ std::optional<SaveData> loadGameFile(const std::string& path) {
     std::ifstream f(path);
     if (!f) return std::nullopt;
     std::string tag;
-    if (!(f >> tag) || tag != "BARCOSAVE2") return std::nullopt;
+    if (!(f >> tag)) return std::nullopt;
+    bool v3 = (tag == "BARCOSAVE3");
+    if (!v3 && tag != "BARCOSAVE2") return std::nullopt; // неизвестный формат
     SaveData sd;
     std::string tok;
     int seed = -1, gen = -1;
     if (!(f >> tok) || tok != "meta") return std::nullopt;
     if (!(f >> seed >> gen)) return std::nullopt;
-    if (seed != (int)SEED || gen != GEN_VERSION) return std::nullopt; // другой мир/версия генерации
+    if (gen != GEN_VERSION) return std::nullopt; // другая версия генерации
+    sd.seed = seed;
     long long savedAt = 0;
     f >> savedAt;
+    if (v3) {
+        if (!(f >> tok) || tok != "name") return std::nullopt;
+        std::getline(f, sd.name);
+        if (!sd.name.empty() && sd.name.front() == ' ') sd.name.erase(0, 1);
+    }
     if (!(f >> tok) || tok != "player") return std::nullopt;
     if (!(f >> sd.px >> sd.py >> sd.pz >> sd.yaw >> sd.pitch)) return std::nullopt;
     if (!(f >> tok) || tok != "mode") return std::nullopt;
@@ -1866,12 +1642,63 @@ void removeSaveFile(const std::string& path) { std::remove(path.c_str()); }
 #include <cstdlib>
 #include <cmath>
 #include <ctime>
+#include <fstream>
+#include <algorithm>
 #include <unordered_map>
 
 
 using namespace bc;
 
-static const char* SAVE_PATH = "barnocraft-save.txt";
+static const char* WORLD_PREFIX = "world_";
+static const char* LEGACY_SAVE = "barnocraft-save.txt";
+
+enum MenuScreen { MENU_MAIN, MENU_WORLDS, MENU_NEW };
+
+struct WorldInfo {
+    std::string path, name;
+    int seed = 0;
+};
+
+// читает только заголовок сейва, не загружая мир
+static bool peekWorldInfo(const std::string& path, int& seed, std::string& name) {
+    std::ifstream f(path);
+    if (!f) return false;
+    std::string tag;
+    if (!(f >> tag)) return false;
+    bool v3 = (tag == "BARCOSAVE3");
+    if (!v3 && tag != "BARCOSAVE2") return false;
+    std::string tok;
+    int gen = -1;
+    if (!(f >> tok) || tok != "meta") return false;
+    if (!(f >> seed >> gen)) return false;
+    if (gen != GEN_VERSION) return false;
+    name.clear();
+    if (v3 && (f >> tok) && tok == "name") {
+        std::getline(f, name);
+        if (!name.empty() && name.front() == ' ') name.erase(0, 1);
+    }
+    return true;
+}
+
+static std::vector<WorldInfo> scanWorlds() {
+    std::vector<WorldInfo> out;
+    FilePathList files = LoadDirectoryFiles(".");
+    for (unsigned int i = 0; i < files.count; i++) {
+        const char* p = files.paths[i];
+        const char* base = strrchr(p, '/');
+        base = base ? base + 1 : p;
+        if (strncmp(base, WORLD_PREFIX, strlen(WORLD_PREFIX)) != 0) continue;
+        if (!strstr(base, ".txt")) continue;
+        WorldInfo wi;
+        wi.path = p;
+        peekWorldInfo(p, wi.seed, wi.name);
+        out.push_back(std::move(wi));
+    }
+    UnloadDirectoryFiles(files);
+    std::sort(out.begin(), out.end(),
+              [](const WorldInfo& a, const WorldInfo& b) { return a.path < b.path; });
+    return out;
+}
 
 static unsigned char c255(float v) { return (unsigned char)clamp255(v * 255.0f); }
 
@@ -2032,11 +1859,20 @@ int main() {
     bool cyr = false;
     Font font = loadGameFont(cyr);
 
-    AtlasPixels ap = paintAtlas();
-    Image atlasImg = {
-        .data = ap.px, .width = ap.w, .height = ap.h,
-        .mipmaps = 1, .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
-    Texture2D atlas = LoadTextureFromImage(atlasImg);
+    Texture2D atlas = LoadTexture("textures.png");
+    if (atlas.id == 0) {
+        while (!WindowShouldClose()) {
+            BeginDrawing();
+            ClearBackground(Color{20, 20, 25, 255});
+            drawText(font,
+                     TR(cyr, "Нет файла textures.png — запустите: python3 make_textures.py",
+                        "textures.png not found — run: python3 make_textures.py"),
+                     40, (float)GetScreenHeight() / 2, 20, Color{255, 120, 120, 255});
+            EndDrawing();
+        }
+        CloseWindow();
+        return 1;
+    }
     SetTextureFilter(atlas, TEXTURE_FILTER_POINT);
 
     Image whiteImg = GenImageColor(1, 1, WHITE);
@@ -2074,55 +1910,22 @@ int main() {
     bool firstTipShown = false;
     std::string playText;
 
+    // ---------- состояние меню/миров ----------
+    bool inGame = false;
+    bool paused = false;
+    bool quit = false;
+    MenuScreen menu = MENU_MAIN;
+    std::string worldPath, worldName;
+    std::vector<WorldInfo> worldsCache;
+    bool worldsRescan = true;
+    int worldsScroll = 0;
+    int selectedWorld = -1;
+    int deleteArm = -1;
+    std::string newWorldName;
+    float backspaceTimer = 0;
+
     auto setToast = [&](const char* s, float t) { toast = s; toastTimer = t; };
 
-    bool saved = false;
-    if (auto sd = loadGameFile(SAVE_PATH)) {
-        saved = true;
-        applyMods(world, sd->chunks);
-        world.prepareArea((int)std::floor(sd->px) >> 4, (int)std::floor(sd->pz) >> 4);
-        if (!player.collides(sd->px, sd->py, sd->pz)) {
-            player.pos.x = sd->px;
-            player.pos.y = sd->py;
-            player.pos.z = sd->pz;
-            player.yaw = sd->yaw;
-            player.pitch = std::max(-1.55f, std::min(1.55f, sd->pitch));
-        } else {
-            player.spawn();
-        }
-        if (sd->slot >= 0 && sd->slot < HOTBAR_SIZE) slot = sd->slot;
-        creative = sd->creative;
-        bool chotOk = true;
-        for (int i = 0; i < HOTBAR_SIZE; i++) {
-            bool found = false;
-            for (int k = 0; k < CREATIVE_COUNT; k++)
-                if ((int)CREATIVE_BLOCKS[k] == sd->chot[i]) { found = true; break; }
-            if (!found) chotOk = false;
-        }
-        if (chotOk)
-            for (int i = 0; i < HOTBAR_SIZE; i++) creativeHot[i] = sd->chot[i];
-        for (int i = 0; i < INV_SIZE; i++) inv.slots[i] = sd->inv[i];
-        for (const DropRec& d : sd->drops) {
-            if (drops.size() >= 300) break;
-            drops.push_back(DroppedItem(&world, d.id, std::min(d.count, STACK_MAX), d.x, d.y, d.z, 0, 0, 0));
-        }
-        int si = 0;
-        for (const SheepRec& s : sd->sheep) {
-            sheepList.push_back(Sheep(&world, s.x, s.y, s.z, RNG((u32)(std::fabs(s.x * 13.7f + s.z * 7.3f) * 1000.0f) + 7 + si++)));
-            Sheep& sh = sheepList.back();
-            if (std::isfinite(s.yaw)) { sh.yaw = s.yaw; sh.targetYaw = s.yaw; }
-            if (s.hp > 0) sh.hp = s.hp;
-            for (int k = 0; k < 40 && sh.collides(sh.pos.x, sh.pos.y, sh.pos.z); k++) sh.pos.y += 0.5f;
-        }
-    } else {
-        world.prepareArea(0, 0);
-        player.spawn();
-        for (const Vec3f& p : findSheepSpawns(world, SHEEP_COUNT, spawnRng))
-            sheepList.push_back(Sheep(&world, p.x, p.y, p.z));
-    }
-
-    playText = saved ? TR(cyr, "Нажмите, чтобы продолжить", "Click to continue")
-                     : TR(cyr, "Нажмите, чтобы играть", "Click to play");
 
     // ---------- меши чанков (мир бесконечный: карта чанк -> меши) ----------
     std::unordered_map<uint64_t, ChunkMeshes> meshes;
@@ -2134,12 +1937,93 @@ int main() {
         uploadBufs(cm.trans, geom.trans);
         cm.built = true;
     };
-    {
+    auto unloadAllMeshes = [&]() {
+        for (auto& kv : meshes) {
+            for (Mesh& m : kv.second.opaque) UnloadMesh(m);
+            for (Mesh& m : kv.second.trans) UnloadMesh(m);
+        }
+        meshes.clear();
+        dirtyMeshes.clear();
+    };
+    auto buildMeshesAroundPlayer = [&]() {
         int pcx = (int)std::floor(player.pos.x) >> 4, pcz = (int)std::floor(player.pos.z) >> 4;
         for (int dz = -RENDER_RADIUS; dz <= RENDER_RADIUS; dz++)
             for (int dx = -RENDER_RADIUS; dx <= RENDER_RADIUS; dx++)
                 rebuildChunkKey(chunkKey(pcx + dx, pcz + dz));
-    }
+    };
+
+    auto beginGame = [&](const std::string& path, const SaveData* sd, const std::string& name) {
+        worldPath = path;
+        worldName = name;
+        world = World();
+        player.bind(&world);
+        inv = Inventory();
+        creative = false;
+        slot = 0;
+        for (int i = 0; i < HOTBAR_SIZE; i++) creativeHot[i] = CREATIVE_DEFAULT_HOT[i];
+        sheepList.clear();
+        drops.clear();
+        invOpen = false;
+        paused = false;
+        cursorStack = Stack{};
+        craftGrid = Inventory(CRAFT_CELLS);
+        blockNameFlash.clear();
+        nameTimer = 0;
+        if (sd) {
+            g_seed = (u32)sd->seed;
+            applyMods(world, sd->chunks);
+            world.prepareArea((int)std::floor(sd->px) >> 4, (int)std::floor(sd->pz) >> 4);
+            if (!player.collides(sd->px, sd->py, sd->pz)) {
+                player.pos.x = sd->px;
+                player.pos.y = sd->py;
+                player.pos.z = sd->pz;
+                player.yaw = sd->yaw;
+                player.pitch = std::max(-1.55f, std::min(1.55f, sd->pitch));
+            } else {
+                player.spawn();
+            }
+            if (sd->slot >= 0 && sd->slot < HOTBAR_SIZE) slot = sd->slot;
+            creative = sd->creative;
+            bool chotOk = true;
+            for (int i = 0; i < HOTBAR_SIZE; i++) {
+                bool found = false;
+                for (int k = 0; k < CREATIVE_COUNT; k++)
+                    if ((int)CREATIVE_BLOCKS[k] == sd->chot[i]) { found = true; break; }
+                if (!found) chotOk = false;
+            }
+            if (chotOk)
+                for (int i = 0; i < HOTBAR_SIZE; i++) creativeHot[i] = sd->chot[i];
+            for (int i = 0; i < INV_SIZE; i++) inv.slots[i] = sd->inv[i];
+            for (const DropRec& d : sd->drops) {
+                if (drops.size() >= 300) break;
+                drops.push_back(DroppedItem(&world, d.id, std::min(d.count, STACK_MAX), d.x, d.y, d.z, 0, 0, 0));
+            }
+            int si = 0;
+            for (const SheepRec& sr : sd->sheep) {
+                sheepList.push_back(Sheep(&world, sr.x, sr.y, sr.z, RNG((u32)(std::fabs(sr.x * 13.7f + sr.z * 7.3f) * 1000.0f) + 7 + si++)));
+                Sheep& sh = sheepList.back();
+                if (std::isfinite(sr.yaw)) { sh.yaw = sr.yaw; sh.targetYaw = sr.yaw; }
+                if (sr.hp > 0) sh.hp = sr.hp;
+                for (int k = 0; k < 40 && sh.collides(sh.pos.x, sh.pos.y, sh.pos.z); k++) sh.pos.y += 0.5f;
+            }
+        } else {
+            RNG sr((u32)time(nullptr) ^ 0x19D317u);
+            g_seed = (u32)(sr.next() * 4294967296.0);
+            world.prepareArea(0, 0);
+            player.spawn();
+            for (const Vec3f& p : findSheepSpawns(world, SHEEP_COUNT, spawnRng))
+                sheepList.push_back(Sheep(&world, p.x, p.y, p.z));
+        }
+        unloadAllMeshes();
+        buildMeshesAroundPlayer();
+        inGame = true;
+        paused = false;
+        locked = false;
+        started = false;
+        playText = TR(cyr, "Нажмите, чтобы играть", "Click to play");
+        if (!sd)
+            saveGameFile(worldPath, world, player, sheepList, drops, inv, creative, creativeHot, slot, worldName);
+    };
 
     auto setBlock = [&](int x, int y, int z, uint8_t id) {
         world.set(x, y, z, id);
@@ -2257,8 +2141,8 @@ int main() {
     // ---------- сохранения ----------
     float autosaveTimer = 0;
     auto saveGame = [&](bool silent) {
-        if (!started) return;
-        if (saveGameFile(SAVE_PATH, world, player, sheepList, drops, inv, creative, creativeHot, slot)) {
+        if (!started || worldPath.empty()) return;
+        if (saveGameFile(worldPath, world, player, sheepList, drops, inv, creative, creativeHot, slot, worldName)) {
             if (!silent) setToast(TR(cyr, "Игра сохранена", "Game saved"), 1.8f);
         }
     };
@@ -2291,37 +2175,43 @@ int main() {
 
     auto selectSlot = [&](int i) { slot = i; flashName(selectedName()); };
 
-    auto newGame = [&]() {
-        removeSaveFile(SAVE_PATH);
-        world = World();
-        player.bind(&world);
-        world.prepareArea(0, 0);
-        player.spawn();
-        inv = Inventory();
-        creative = false;
-        slot = 0;
-        for (int i = 0; i < HOTBAR_SIZE; i++) creativeHot[i] = CREATIVE_DEFAULT_HOT[i];
+    auto exitToMenu = [&]() {
+        saveGame(true);
+        unloadAllMeshes();
         sheepList.clear();
         drops.clear();
-        for (const Vec3f& p : findSheepSpawns(world, SHEEP_COUNT, spawnRng))
-            sheepList.push_back(Sheep(&world, p.x, p.y, p.z));
-        for (auto& kv : meshes) {
-            for (Mesh& m : kv.second.opaque) UnloadMesh(m);
-            for (Mesh& m : kv.second.trans) UnloadMesh(m);
-        }
-        meshes.clear();
-        dirtyMeshes.clear();
-        for (int dz = -RENDER_RADIUS; dz <= RENDER_RADIUS; dz++)
-            for (int dx = -RENDER_RADIUS; dx <= RENDER_RADIUS; dx++)
-                rebuildChunkKey(chunkKey(dx, dz));
-        saved = false;
-        started = false;
+        inGame = false;
+        paused = false;
         invOpen = false;
-        cursorStack = Stack{};
-        craftGrid = Inventory(CRAFT_CELLS);
-        playText = TR(cyr, "Нажмите, чтобы играть", "Click to play");
-        blockNameFlash.clear();
-        nameTimer = 0;
+        started = false;
+        EnableCursor();
+        menu = MENU_MAIN;
+        worldsRescan = true;
+        selectedWorld = -1;
+        deleteArm = -1;
+    };
+
+    auto nextWorldPath = [&]() {
+        for (int n = 1; n <= 999; n++) {
+            std::string p = std::string(WORLD_PREFIX) + std::to_string(n) + ".txt";
+            if (!FileExists(p.c_str())) return p;
+        }
+        return std::string(WORLD_PREFIX) + "999.txt";
+    };
+
+    auto drawButton = [&](Rect r, const char* label, bool danger) {
+        Vector2 mp = GetMousePosition();
+        bool hov = r.contains(mp);
+        Color bg = hov ? (danger ? Color{120, 40, 40, 240} : Color{60, 110, 60, 240})
+                       : (danger ? Color{70, 30, 30, 220} : Color{35, 60, 35, 220});
+        DrawRectangleRec({r.x, r.y, r.w, r.h}, bg);
+        DrawRectangleLinesEx({r.x, r.y, r.w, r.h}, 2, hov ? WHITE : Color{130, 130, 140, 255});
+        Vector2 ts = MeasureTextEx(font, label, 20, 1.0f);
+        drawText(font, label, r.x + r.w / 2 - ts.x / 2, r.y + r.h / 2 - ts.y / 2, 20, WHITE);
+        return hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    };
+    auto button = [&](float x, float y, float w, float h, const char* label, bool danger = false) {
+        return drawButton(Rect{x, y, w, h}, label, danger);
     };
 
     // ---------- раскладка инвентаря ----------
@@ -2477,43 +2367,47 @@ int main() {
         if (toastTimer > 0) toastTimer -= dt;
         if (nameTimer > 0) nameTimer -= dt;
 
-        if (IsKeyPressed(KEY_E)) {
-            if (invOpen) closeInventory(true);
-            else if (locked) openInventory();
-        }
-        if (IsKeyPressed(KEY_G)) {
-            creative = !creative;
-            setToast(creative ? TR(cyr, "Творческий режим", "Creative mode")
-                              : TR(cyr, "Режим выживания", "Survival mode"), 1.8f);
-        }
-        if (IsKeyPressed(KEY_F5)) saveGame(false);
+        if (inGame) {
+            if (IsKeyPressed(KEY_E)) {
+                if (invOpen) closeInventory(true);
+                else if (locked && !paused) openInventory();
+            }
+            if (IsKeyPressed(KEY_G) && locked && !paused) {
+                creative = !creative;
+                setToast(creative ? TR(cyr, "Творческий режим", "Creative mode")
+                                  : TR(cyr, "Режим выживания", "Survival mode"), 1.8f);
+            }
+            if (IsKeyPressed(KEY_F5) && locked && !paused) saveGame(false);
 
-        if (IsKeyPressed(KEY_ESCAPE)) {
-            if (invOpen) closeInventory(false);
-            else if (locked) {
-                locked = false;
-                EnableCursor();
-                playText = TR(cyr, "Нажмите, чтобы продолжить", "Click to continue");
-                saveGame(true);
-            } else break;
-        }
+            if (IsKeyPressed(KEY_ESCAPE)) {
+                if (invOpen) closeInventory(false);
+                else if (locked && !paused) {
+                    paused = true;
+                    EnableCursor();
+                    saveGame(true);
+                } else if (paused) {
+                    paused = false;
+                    locked = true;
+                    DisableCursor();
+                }
+            }
 
-        if (!locked && !invOpen) {
-            if (IsKeyPressed(KEY_N)) newGame();
-            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-                DisableCursor();
-                locked = true;
-                started = true;
-                if (!saved && !firstTipShown) {
-                    firstTipShown = true;
-                    setToast(TR(cyr,
-                                "Ударь дерево: брёвна -> доски -> факелы. N — новый мир, G — творческий режим",
-                                "Punch a tree: logs -> planks -> torches. N = new world, G = creative"), 8.0f);
+            if (!locked && !invOpen && !paused) {
+                if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    DisableCursor();
+                    locked = true;
+                    started = true;
+                    if (!firstTipShown) {
+                        firstTipShown = true;
+                        setToast(TR(cyr,
+                                    "Ударь дерево: брёвна -> доски -> факелы. G — творческий режим, Esc — пауза",
+                                    "Punch a tree: logs -> planks -> torches. G = creative, Esc = pause"), 8.0f);
+                    }
                 }
             }
         }
 
-        if (locked && !invOpen) {
+        if (inGame && locked && !invOpen && !paused) {
             // стриминг мира: догенерация чанков вокруг игрока (по 2 за кадр)
             int pcxs = (int)std::floor(player.pos.x) >> 4, pczs = (int)std::floor(player.pos.z) >> 4;
             world.generateAround(pcxs, pczs, 2, &dirtyMeshes);
@@ -2585,7 +2479,7 @@ int main() {
             autosaveTimer += dt;
             if (autosaveTimer >= 20) {
                 autosaveTimer = 0;
-                if (saveGameFile(SAVE_PATH, world, player, sheepList, drops, inv, creative, creativeHot, slot))
+                if (saveGameFile(worldPath, world, player, sheepList, drops, inv, creative, creativeHot, slot, worldName))
                     setToast(TR(cyr, "Автосохранение", "Autosaved"), 1.5f);
             }
 
@@ -2595,12 +2489,12 @@ int main() {
                 if (IsKeyPressed(KEY_ONE + k)) selectSlot(k);
         }
 
-        if (invOpen) handleInventoryInput();
-        updateHit();
+        if (inGame && invOpen) handleInventoryInput();
+        if (inGame) updateHit();
 
         // ---------- перестройка мешей чанков ----------
         int pcxm = (int)std::floor(player.pos.x) >> 4, pczm = (int)std::floor(player.pos.z) >> 4;
-        {
+        if (inGame) {
             int rebuilt = 0;
             for (auto it = dirtyMeshes.begin(); it != dirtyMeshes.end();) {
                 uint64_t k = *it;
@@ -2631,16 +2525,18 @@ int main() {
             }
         }
 
-        Vec3f eye = player.eye(), dir = player.lookDir();
-        float targetFov = IsKeyDown(KEY_C) ? ZOOM_FOV : BASE_FOV;
-        fov += (targetFov - fov) * std::min(1.0f, dt * 14);
-        camera.position = {eye.x, eye.y, eye.z};
-        camera.target = {eye.x + dir.x, eye.y + dir.y, eye.z + dir.z};
-        camera.fovy = fov;
+        if (inGame) {
+            Vec3f eye = player.eye(), dir = player.lookDir();
+            float targetFov = IsKeyDown(KEY_C) ? ZOOM_FOV : BASE_FOV;
+            fov += (targetFov - fov) * std::min(1.0f, dt * 14);
+            camera.position = {eye.x, eye.y, eye.z};
+            camera.target = {eye.x + dir.x, eye.y + dir.y, eye.z + dir.z};
+            camera.fovy = fov;
+        }
 
         // ---------- 3D ----------
         ClearBackground(Color{0x87, 0xce, 0xeb, 255});
-        BeginMode3D(camera);
+        if (inGame) BeginMode3D(camera);
 
         for (auto& kv : meshes)
             for (const Mesh& m : kv.second.opaque)
@@ -2704,17 +2600,17 @@ int main() {
         if (hasHit && !sheepTarget)
             DrawCubeWires({hit.x + 0.5f, hit.y + 0.5f, hit.z + 0.5f}, 1.004f, 1.004f, 1.004f, BLACK);
 
-        EndMode3D();
+        if (inGame) EndMode3D();
 
         // ---------- 2D UI ----------
         int sw = GetScreenWidth(), shh = GetScreenHeight();
 
-        if (locked && !invOpen) {
+        if (inGame && locked && !invOpen && !paused) {
             DrawRectangle(sw / 2 - 9, shh / 2 - 1, 18, 2, Color{255, 255, 255, 180});
             DrawRectangle(sw / 2 - 1, shh / 2 - 9, 2, 18, Color{255, 255, 255, 180});
         }
 
-        {
+        if (inGame) {
             const float HS = 56, HG = 6;
             float total = HOTBAR_SIZE * HS + (HOTBAR_SIZE - 1) * HG;
             float hx = (sw - total) / 2, hy = shh - HS - 12;
@@ -2738,7 +2634,7 @@ int main() {
             }
         }
 
-        {
+        if (inGame) {
             char b[192];
             snprintf(b, sizeof b, "%d FPS | %s", GetFPS(),
                      creative ? TR(cyr, "Творческий", "Creative") : TR(cyr, "Выживание", "Survival"));
@@ -2761,7 +2657,7 @@ int main() {
             drawText(font, b, 10, 70, 16, WHITE);
         }
 
-        if (invOpen) {
+        if (inGame && invOpen) {
             InvLayout L;
             computeLayout(L);
             if (!creative) {
@@ -2813,29 +2709,204 @@ int main() {
             }
         }
 
-        if (!locked && !invOpen) {
-            float mw = 500, mh = 366;
+        if (!inGame) {
+            float mw = 560, mh = 420;
             float mx = (sw - mw) / 2, my = (shh - mh) / 2;
-            DrawRectangle(0, 0, (float)sw, (float)shh, Color{0, 0, 0, 120});
+            DrawRectangle(0, 0, (float)sw, (float)shh, Color{0, 0, 0, 90});
             DrawRectangle(mx, my, mw, mh, Color{15, 15, 20, 240});
             DrawRectangleLinesEx({mx, my, mw, mh}, 2, Color{130, 130, 140, 255});
             float fs = 40;
             Vector2 ts = MeasureTextEx(font, "BARCOCRAFT", fs, 1.0f);
-            drawText(font, "BARCOCRAFT", mx + mw / 2 - ts.x / 2, my + 20, fs, Color{120, 220, 120, 255});
-            Vector2 ps = MeasureTextEx(font, playText.c_str(), 20, 1.0f);
-            drawText(font, playText.c_str(), mx + mw / 2 - ps.x / 2, my + 76, 20, Color{255, 255, 150, 255});
+            drawText(font, "BARCOCRAFT", mx + mw / 2 - ts.x / 2, my + 16, fs, Color{120, 220, 120, 255});
+            float bx = mx + 40, bw = mw - 80;
+            if (menu == MENU_MAIN) {
+                if (button(bx, my + 96, bw, 46, TR(cyr, "Играть", "Play")))
+                    menu = MENU_WORLDS;
+                if (button(bx, my + 152, bw, 46, TR(cyr, "Новый мир", "New world"))) {
+                    menu = MENU_NEW;
+                    newWorldName.clear();
+                }
+                if (button(bx, my + 208, bw, 46, TR(cyr, "Выход", "Quit"), true))
+                    quit = true;
+                const char* rows[] = {
+                    TR(cyr, "WASD — движение, Shift — бег, Space — прыжок", "WASD — move, Shift — sprint, Space — jump"),
+                    TR(cyr, "ЛКМ — копать/бить, ПКМ — ставить блок", "LMB — mine/punch, RMB — place block"),
+                    TR(cyr, "Колесо или 1–9 — слот, C — зум (зажать)", "Wheel or 1–9 — hotbar slot, C — zoom (hold)"),
+                    TR(cyr, "E — инвентарь и крафт, G — творческий режим", "E — inventory & crafting, G — creative mode"),
+                    TR(cyr, "Esc — пауза: продолжить / сохранить / в меню", "Esc — pause: resume / save / main menu"),
+                    TR(cyr, "Мир бесконечный — чанки генерируются на ходу", "The world is endless — chunks stream in as you walk"),
+                };
+                float ry = my + 274;
+                for (const char* row : rows) {
+                    drawText(font, row, mx + 26, ry, 15, Color{190, 190, 200, 255});
+                    ry += 22;
+                }
+            } else if (menu == MENU_WORLDS) {
+                drawText(font, TR(cyr, "Выбор мира", "Select world"), mx + 40, my + 74, 22, WHITE);
+                if (worldsRescan) {
+                    worldsCache = scanWorlds();
+                    worldsRescan = false;
+                    worldsScroll = 0;
+                    selectedWorld = -1;
+                    deleteArm = -1;
+                }
+                bool hasLegacy = worldsCache.empty() && FileExists(LEGACY_SAVE);
+                int total = (int)worldsCache.size() + (hasLegacy ? 1 : 0);
+                if (total == 0) {
+                    drawText(font, TR(cyr, "Миров пока нет — создайте новый", "No worlds yet — create a new one"),
+                             mx + 40, my + 160, 16, Color{200, 200, 210, 255});
+                } else {
+                    if (total > 3) {
+                        float wheel = GetMouseWheelMove();
+                        if (wheel != 0)
+                            worldsScroll = std::max(0, std::min(total - 3, worldsScroll - (int)wheel));
+                    } else worldsScroll = 0;
+                    if (selectedWorld >= total) selectedWorld = -1;
+                    float ly = my + 106;
+                    for (int i = worldsScroll; i < total && i < worldsScroll + 3; i++) {
+                        bool isLegacy = hasLegacy && i == (int)worldsCache.size();
+                        std::string label = isLegacy
+                            ? std::string(TR(cyr, "Старое сохранение", "Legacy save"))
+                            : (worldsCache[i].name.empty() ? worldsCache[i].path : worldsCache[i].name);
+                        std::string sub = isLegacy
+                            ? std::string(LEGACY_SAVE)
+                            : worldsCache[i].path + "  \u00b7  " + TR(cyr, "сид: ", "seed: ") + std::to_string(worldsCache[i].seed);
+                        Rect lr{mx + 30, ly, mw - 60, 46};
+                        Vector2 mp = GetMousePosition();
+                        bool hov = lr.contains(mp);
+                        bool sel = i == selectedWorld;
+                        DrawRectangleRec({lr.x, lr.y, lr.w, lr.h},
+                                         sel ? Color{50, 80, 50, 240} : hov ? Color{40, 55, 40, 230} : Color{28, 28, 34, 220});
+                        DrawRectangleLinesEx({lr.x, lr.y, lr.w, lr.h}, sel ? 3.0f : 2.0f,
+                                             sel ? Color{120, 220, 120, 255} : hov ? WHITE : Color{100, 100, 110, 255});
+                        drawText(font, label.c_str(), lr.x + 12, ly + 4, 17, WHITE);
+                        drawText(font, sub.c_str(), lr.x + 12, ly + 26, 13, Color{170, 175, 185, 255});
+                        if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                            selectedWorld = i;
+                            deleteArm = -1;
+                        }
+                        ly += 50;
+                    }
+                }
+                if (button(bx, my + 268, bw / 2 - 6, 44, TR(cyr, "Играть", "Play"))) {
+                    if (selectedWorld < 0 || selectedWorld >= total) {
+                        setToast(TR(cyr, "Выберите мир", "Select a world"), 1.5f);
+                    } else {
+                        bool isLegacy = hasLegacy && selectedWorld == (int)worldsCache.size();
+                        std::string path = isLegacy ? std::string(LEGACY_SAVE) : worldsCache[selectedWorld].path;
+                        std::string name = isLegacy ? std::string() : worldsCache[selectedWorld].name;
+                        if (auto sd = loadGameFile(path)) {
+                            beginGame(path, &*sd, name);
+                        } else {
+                            setToast(TR(cyr, "Не удалось загрузить мир", "Failed to load world"), 2.0f);
+                        }
+                    }
+                }
+                bool canDelete = selectedWorld >= 0 && selectedWorld < (int)worldsCache.size();
+                bool armed = canDelete && deleteArm == selectedWorld;
+                bool legacySel = hasLegacy && selectedWorld == (int)worldsCache.size();
+                if (button(mx + mw / 2 + 6, my + 268, bw / 2 - 6, 44,
+                           armed ? TR(cyr, "Точно удалить?", "Really delete?") : TR(cyr, "Удалить", "Delete"), armed)) {
+                    if (armed) {
+                        removeSaveFile(worldsCache[selectedWorld].path);
+                        worldsRescan = true;
+                    } else if (canDelete) {
+                        deleteArm = selectedWorld;
+                    } else if (legacySel) {
+                        removeSaveFile(LEGACY_SAVE);
+                        worldsRescan = true;
+                    } else {
+                        setToast(TR(cyr, "Выберите мир", "Select a world"), 1.5f);
+                    }
+                }
+                if (button(bx, my + 322, bw / 2 - 6, 44, TR(cyr, "Новый мир", "New world"))) {
+                    menu = MENU_NEW;
+                    newWorldName.clear();
+                }
+                if (button(mx + mw / 2 + 6, my + 322, bw / 2 - 6, 44, TR(cyr, "Назад", "Back")))
+                    menu = MENU_MAIN;
+            } else {
+                drawText(font, TR(cyr, "Новый мир", "New world"), mx + 40, my + 74, 22, WHITE);
+                drawText(font, TR(cyr, "Название мира:", "World name:"), mx + 40, my + 112, 16, Color{200, 200, 210, 255});
+                Rect nr{mx + 40, my + 136, mw - 80, 48};
+                DrawRectangleRec({nr.x, nr.y, nr.w, nr.h}, Color{28, 28, 34, 220});
+                DrawRectangleLinesEx({nr.x, nr.y, nr.w, nr.h}, 2, Color{100, 100, 110, 255});
+                std::string shown = newWorldName;
+                if (std::fmod(clockTime, 1.0) < 0.5) shown += "|";
+                drawText(font, shown.c_str(), nr.x + 12, nr.y + 12, 20, WHITE);
+                drawText(font, TR(cyr, "Сид будет сгенерирован случайно", "The seed is generated randomly"),
+                         mx + 40, my + 196, 14, Color{170, 175, 185, 255});
+                int ch;
+                while ((ch = GetCharPressed()) != 0) {
+                    std::string add;
+                    if (ch >= 32 && ch <= 127) {
+                        add.assign(1, (char)ch);
+                    } else if ((ch >= 0x410 && ch <= 0x44F) || ch == 0x401 || ch == 0x451) {
+                        add.assign(1, (char)(0xC0 | (ch >> 6)));
+                        add += (char)(0x80 | (ch & 0x3F));
+                    } else continue;
+                    if (newWorldName.size() + add.size() <= 56) newWorldName += add;
+                }
+                bool bs = IsKeyPressed(KEY_BACKSPACE);
+                if (IsKeyDown(KEY_BACKSPACE)) {
+                    backspaceTimer += dt;
+                    if (backspaceTimer > 0.4f) { bs = true; backspaceTimer = 0.35f; }
+                } else backspaceTimer = 0;
+                if (bs && !newWorldName.empty()) {
+                    size_t n = 0;
+                    while (n < newWorldName.size() &&
+                           ((unsigned char)newWorldName[newWorldName.size() - 1 - n] & 0xC0) == 0x80)
+                        n++;
+                    if (n < newWorldName.size()) n++;
+                    newWorldName.erase(newWorldName.size() - n);
+                }
+                if (button(bx, my + 258, bw, 46, TR(cyr, "Создать мир", "Create world"))) {
+                    std::string name = newWorldName.empty() ? std::string(TR(cyr, "Новый мир", "New world")) : newWorldName;
+                    beginGame(nextWorldPath(), nullptr, name);
+                }
+                if (button(bx, my + 314, bw, 46, TR(cyr, "Назад", "Back"))) {
+                    menu = MENU_WORLDS;
+                    worldsRescan = true;
+                }
+            }
+        } else if (paused) {
+            float mw = 460, mh = 300;
+            float mx = (sw - mw) / 2, my = (shh - mh) / 2;
+            DrawRectangle(0, 0, (float)sw, (float)shh, Color{0, 0, 0, 120});
+            DrawRectangle(mx, my, mw, mh, Color{15, 15, 20, 240});
+            DrawRectangleLinesEx({mx, my, mw, mh}, 2, Color{130, 130, 140, 255});
+            std::string title = worldName.empty() ? std::string(TR(cyr, "Пауза", "Paused")) : worldName;
+            Vector2 ts = MeasureTextEx(font, title.c_str(), 26, 1.0f);
+            drawText(font, title.c_str(), mx + mw / 2 - ts.x / 2, my + 16, 26, Color{120, 220, 120, 255});
+            float bx = mx + 50, bw = mw - 100;
+            if (button(bx, my + 64, bw, 44, TR(cyr, "Продолжить", "Resume"))) {
+                paused = false;
+                locked = true;
+                DisableCursor();
+            }
+            if (button(bx, my + 116, bw, 44, TR(cyr, "Сохранить", "Save")))
+                saveGame(false);
+            if (button(bx, my + 168, bw, 44, TR(cyr, "В главное меню", "Main menu")))
+                exitToMenu();
+            if (button(bx, my + 220, bw, 44, TR(cyr, "Выход из игры", "Quit game"), true))
+                quit = true;
+        } else if (!locked && !invOpen) {
+            float mw = 500, mh = 300;
+            float mx = (sw - mw) / 2, my = (shh - mh) / 2;
+            DrawRectangle(0, 0, (float)sw, (float)shh, Color{0, 0, 0, 120});
+            DrawRectangle(mx, my, mw, mh, Color{15, 15, 20, 240});
+            DrawRectangleLinesEx({mx, my, mw, mh}, 2, Color{130, 130, 140, 255});
+            Vector2 ps = MeasureTextEx(font, playText.c_str(), 24, 1.0f);
+            drawText(font, playText.c_str(), mx + mw / 2 - ps.x / 2, my + 50, 24, Color{255, 255, 150, 255});
             const char* rows[] = {
                 TR(cyr, "WASD — движение, Shift — бег, Space — прыжок", "WASD — move, Shift — sprint, Space — jump"),
                 TR(cyr, "ЛКМ — копать/бить, ПКМ — ставить блок", "LMB — mine/punch, RMB — place block"),
                 TR(cyr, "Колесо или 1–9 — слот, C — зум (зажать)", "Wheel or 1–9 — hotbar slot, C — zoom (hold)"),
                 TR(cyr, "E — инвентарь и крафт, G — творческий режим", "E — inventory & crafting, G — creative mode"),
-                TR(cyr, "N — новый мир, F5 — сохранить", "N — new world, F5 — save"),
+                TR(cyr, "Esc — пауза (сохранить / в главное меню)", "Esc — pause (save / main menu)"),
                 TR(cyr, "Мир бесконечный — чанки генерируются на ходу", "The world is endless — chunks stream in as you walk"),
-                TR(cyr, "Esc — пауза (ещё раз — выход)", "Esc — pause (again — quit)"),
-                saved ? TR(cyr, "Сохранение: barnocraft-save.txt", "Save file: barnocraft-save.txt")
-                      : TR(cyr, "Мир ещё не сохранялся", "World not saved yet"),
             };
-            float ry = my + 116;
+            float ry = my + 104;
             for (const char* row : rows) {
                 drawText(font, row, mx + 26, ry, 15, Color{190, 190, 200, 255});
                 ry += 26;
